@@ -5,7 +5,7 @@ import ntpath
 import os
 
 PLUGIN_NAME = "IGMH Analyzer"
-PLUGIN_VERSION = "0.1.1"
+PLUGIN_VERSION = "0.1.2"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Independent Gradient Model based on Hirshfeld partition (IGMH) analysis of "
@@ -14,7 +14,7 @@ PLUGIN_DESCRIPTION = (
     "color-mapped 3D isosurfaces, 2D scatter plots, and atomic contributions."
 )
 PLUGIN_CATEGORY = "Analysis"
-PLUGIN_TAGS = ["Analysis", "IGMH", "NCI", "DFT"]
+PLUGIN_TAGS = ["Analysis", "DFT", "Wavefunction"]
 PLUGIN_DEPENDENCIES = ["matplotlib>=3.6.2"]
 PLUGIN_OPTIONAL_DEPENDENCIES = []
 PLUGIN_SUPPORTED_MOLEDITPY_VERSION = ">=5.0.0, <6.0.0"
