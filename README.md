@@ -24,7 +24,7 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 ## Usage
 
 1. Generate a `.wfn` or `.wfx` file (e.g. `orca_2aim name` for ORCA, `Output=WFN`/`Output=WFX` for Gaussian).
-2. Choose **Extensions ▸ IGMH Analyzer...** in MoleditPy.
+2. Choose **Analysis ▸ Wavefunction ▸ IGMH Analyzer...** in MoleditPy.
 3. Click **Open WFN/WFX File...** — fragments are auto-detected from covalent connectivity (e.g. `1-3; 4-6`) and can be edited freely.
 4. Click **Calculate IGMH Grid**, then switch between δg_inter, δg_intra, and δg_total, adjust isovalue/colors/opacity interactively, or open **2D Scatter Plot...**.
 

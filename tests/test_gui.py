@@ -117,7 +117,7 @@ def context(qapp):
 
 
 def test_open_fragments_calculate_and_roundtrip(context, qapp):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
     assert context.draw_calls == 1
@@ -155,7 +155,7 @@ def test_open_fragments_calculate_and_roundtrip(context, qapp):
 
 
 def test_zero_actor_host_tracking(context, qapp):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
 
@@ -169,7 +169,7 @@ def test_zero_actor_host_tracking(context, qapp):
 
 
 def test_stale_worker_signals_ignored_after_stop(context, qapp):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
 
@@ -191,7 +191,7 @@ def test_stale_worker_signals_ignored_after_stop(context, qapp):
 
 
 def test_restore_preserves_color_range_and_colormap(context, qapp):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     wfn_path = os.path.join(FOLDER, "water_dimer.wfn")
     assert window.load_file(wfn_path)
@@ -222,7 +222,7 @@ def test_restore_preserves_color_range_and_colormap(context, qapp):
 
 
 def test_color_range_invalid_and_scatter_no_3d_redraw(context, qapp, monkeypatch):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
     window.spacing_spin.setValue(0.50)
@@ -249,7 +249,7 @@ def test_color_range_invalid_and_scatter_no_3d_redraw(context, qapp, monkeypatch
 
 
 def test_gui_recalculation_and_exports(context, qapp, tmp_path, monkeypatch):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
 
@@ -324,7 +324,7 @@ def test_gui_recalculation_and_exports(context, qapp, tmp_path, monkeypatch):
 
 
 def test_mid_calculation_change_discards_result(context, qapp):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
     window.spacing_spin.setValue(0.50)
@@ -372,7 +372,7 @@ def test_mid_calculation_change_discards_result(context, qapp):
 
 
 def test_restore_failure_clears_stale_grid(context, qapp, monkeypatch):
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
     window.spacing_spin.setValue(0.50)
@@ -399,7 +399,7 @@ def test_restore_failure_clears_stale_grid(context, qapp, monkeypatch):
 def test_partial_fragment_note_and_worker_memory_error(context, qapp, monkeypatch):
     from igmh_analyzer import gui as gui_mod
 
-    context.menus["Extensions/IGMH Analyzer..."]()
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
     o_indices = [i + 1 for i, s in enumerate(window.wfn.symbols) if s == "O"]
