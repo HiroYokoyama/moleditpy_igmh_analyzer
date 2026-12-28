@@ -49,27 +49,21 @@ be refitted without PySCF via
 two-shell fallback is used for superheavy elements Z > 103
 (see `scripts/FREE_ATOM_DENSITIES.md`).
 
-Quantitative check against Multiwfn 2026.12.26 cube output for
-`water_dimer.wfn`, fragments 1-3 / 4-6, on the identical grid
-(origin (-6,-3,-3) bohr, spacing 0.25 bohr, 49×25×25):
+Quantitative check against Multiwfn binary output on identical cube grids across nine molecules spanning main-group, open-shell, ECP+EDF, 5d transition-metal, 4f lanthanide, and 5f actinide systems:
 
-| quantity | this plugin | Multiwfn |
-|---|---|---|
-| δg_inter integral | 0.0809 | 0.0812 |
-| δg_inter max | 0.0345 | 0.0349 |
-| δg_inter correlation | 0.99991 | — |
-| δg_total integral | 1.718 | 1.720 |
-| δg_total correlation | 0.99999 | — |
-| sign(λ₂)ρ integral | -18.562879 | -18.562874 |
+| Molecule / fragments | Grid (spacing, bohr) | δg_inter integral (plugin / Multiwfn) | Rel. diff | δg_inter corr | δg_total corr |
+|---|---|---:|---:|---:|---:|
+| `water_dimer.wfn` (`1-3` / `4-6`, RHF/6-311++G(d,p)) | 49×25×25 (0.250) | 0.0809 / 0.0812 | 0.37% | 0.99991 | 0.99999 |
+| `benzene.wfn` (`1-3,7-9` / `4-6,10-12`, C, H) | 78×71×24 (0.173) | 4.1582 / 4.1741 | 0.38% | 0.99996 | 0.99996 |
+| `cubane.wfn` (`1-4,9-12` / `5-8,13-16`, C, H) | 51×51×51 (0.187) | 2.8699 / 2.8804 | 0.36% | 0.99996 | 0.99995 |
+| `hcl.wfn` (`1` / `2`, H, Cl Z=17) | 44×44×69 (0.094) | 0.4752 / 0.4813 | 1.28% | 0.99895 | 0.99895 |
+| `ch2_triplet.wfn` (`1` / `2-3`, open-shell triplet) | 39×74×46 (0.106) | 0.8873 / 0.8883 | 0.11% | 0.99821 | 0.99823 |
+| `gaussian_hi_lanl2dz.wfx` (`1` / `2`, I Z=53, ECP+EDF) | 42×42×74 (0.097) | 0.3504 / 0.3567 | 1.76% | 0.99925 | 0.99925 |
+| `AuCl···NH3` (`1-2` / `3-6`, Au Z=79, PBE/SARC-DKH+def2-SVP) | 40×43×78 (0.170) | 0.4281 / 0.4252 | 0.68% | 0.99989 | 0.99992 |
+| `CeF4···H2O` (`1-5` / `6-8`, Ce Z=58, PBE/SARC-DKH+def2-SVP) | 53×44×57 (0.196) | 0.1465 / 0.1478 | 0.86% | 0.99908 | 0.99933 |
+| `UO2F2···H2O` (`1-5` / `6-8`, U Z=92, PBE/SARC-DKH+def2-SVP) | 53×50×50 (0.219) | 0.1923 / 0.1934 | 0.55% | 0.99854 | 0.99972 |
 
-With the free-atom densities computed following the published
-recipe, δg agrees with the Multiwfn binary output to about 0.3% in
-the δg_inter integral (relative RMS 0.018, correlation 0.99991);
-no parameters were fitted to Multiwfn output, which was used only
-as a validation reference. (Earlier spherically averaged RHF
-densities gave a δg_inter integral about 12% low, and the
-product-rule plus sign instead of the erratum minus sign gave
-0.184 / 0.0238 / 0.649 on the same grid.)
+Across all nine test systems — including 5d transition-metal (Au), 4f lanthanide (Ce), 5f actinide (U), open-shell (CH₂), and ECP+EDF (HI) wavefunctions — δg_inter agrees with Multiwfn within 0.1–1.8% in integral (0.37% for water dimer; 0.55–0.86% for the Au, Ce, and U complexes) with correlations 0.9982–0.99996, and sign(λ₂)ρ integrals agree to 5–6 significant figures (e.g. -18.562879 vs -18.562874 for water dimer). No parameters were fitted to Multiwfn output, which was used only as a validation reference. (Earlier spherically averaged RHF densities gave a δg_inter integral about 12% low, and the product-rule plus sign instead of the erratum minus sign gave 0.184 / 0.0238 / 0.649 on the same water-dimer grid.)
 
 Multiwfn and the IGMH method ask to be cited wherever they are used:
 
