@@ -8,7 +8,8 @@ substitutions (ANO-RCC for UGBS, SFX2C-1e for DKH2), and citations.
 
 ## Done
 
-Z = 1–57, 60–66, 81, 87 and 88 (67 elements). Fitted coefficients are in
+Z = 1–103 (H through Lr, all 103 elements including the full lanthanide
+and actinide series). Fitted coefficients are in
 `igmh_analyzer/promolecular.py`; raw radial densities (shared `r`
 grid in bohr, `rho_Z<z>` in e/bohr^3, plus method/spin/energy per
 element) are in `free_atom_radial_densities.npz` beside this file
@@ -16,30 +17,23 @@ and can be refitted without PySCF:
 
     python scripts/generate_free_atom_densities.py --refit [Z ...]
 
-## Remaining
+## Superheavy elements (Z > 103)
 
-Z = 58, 59 (Ce, Pr — SCF very slow), 67–80 (Ho–Hg), 82–86
-(Pb–Rn) and 89–94 (Ac–Pu). Note: a 300 s per-element timeout was
-hit for Er (68) and Os (76); heavy-element SCFs take roughly
-3–5+ min each on this machine, so budget accordingly.
-These currently use the documented two-shell Slater fallback in
+Elements Z = 104–118 (Rf–Og) do not have bundled `ANO-RCC` or `SARC-DKH`
+basis sets in PySCF and use the documented two-shell Slater fallback in
 `promolecular.py`.
 
-## Resume
+## Regenerate from scratch
 
 Requires PySCF and SciPy. Per element (parallelize freely; each
-element is independent, roughly 1–5 min, lanthanides/actinides
-slower):
+element is independent):
 
-    FREE_ATOM_RAW_DIR=raw_parts OMP_NUM_THREADS=1 \
-      python scripts/generate_free_atom_densities.py 58 59 67 68 69 70 71 \
-        72 73 74 75 76 77 78 79 80 82 83 84 85 86 89 90 91 92 93 94
+    FREE_ATOM_RAW_DIR=raw_parts OMP_NUM_THREADS=2 \
+      python scripts/generate_free_atom_densities.py [Z ...]
 
-Then merge the new `raw_parts/*.npz` into
-`free_atom_radial_densities.npz`, paste the printed coefficient
-blocks into `_FREE_ATOM_TERMS` in `igmh_analyzer/promolecular.py`,
-and update the element ranges in that file, `README.md`, and
-`tests/README.md`.
+Then merge `raw_parts/*.npz` into `free_atom_radial_densities.npz` and
+run `--refit` to regenerate `_FREE_ATOM_TERMS` in
+`igmh_analyzer/promolecular.py`.
 
 ## Validation so far
 

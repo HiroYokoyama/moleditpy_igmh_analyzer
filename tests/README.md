@@ -33,20 +33,20 @@ doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual sec. 3.23.6). This is a
 defined descriptor, not the product-rule gradient of wᵢρ, and the sum
 rule Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 Hirshfeld weights use spherically averaged free-atom densities for
-H–La, Nd–Dy, Tl, Fr and Ra (Z = 1–57, 60–66, 81, 87, 88;
-remaining elements are being added) computed
-independently for this plugin with PySCF, following the recipe
+H–Lr (Z = 1–103, all 103 elements through the full actinide series)
+computed independently for this plugin with PySCF, following the recipe
 published in the Multiwfn manual, section 6.3 (main group Z ≤ 18:
 UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC; transition
-metals: UHF/ANO-RCC in place of the unavailable UGBS; scalar
-relativistic SFX2C-1e for Z > 18 in place of DKH2). Only that
+metals: UHF/ANO-RCC in place of the unavailable UGBS; lanthanides 57–71
+and actinides 89–103: UB3LYP/SARC-DKH, with U and Np at ROHF/SARC-DKH;
+scalar relativistic SFX2C-1e for Z > 18 in place of DKH2). Only that
 published recipe was followed: no Multiwfn source code or atomic
 density table was read or copied. The raw radial densities are in
 `scripts/free_atom_radial_densities.npz` (shared r grid in bohr,
 rho_Z<z> in e/bohr^3, with method/spin/energy per element) and can
 be refitted without PySCF via
 `scripts/generate_free_atom_densities.py --refit`. A documented
-two-shell fallback is used for the remaining elements for now
+two-shell fallback is used for superheavy elements Z > 103
 (see `scripts/FREE_ATOM_DENSITIES.md`).
 
 Quantitative check against Multiwfn 2026.12.26 cube output for

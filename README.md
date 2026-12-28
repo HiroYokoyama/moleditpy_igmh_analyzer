@@ -38,19 +38,18 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   than the product-rule gradient of wᵢρ; the sum rule
   Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 - Hirshfeld weights use spherically averaged free-atom densities for
-  H–La, Nd–Dy, Tl, Fr and Ra
-  (Z = 1–57, 60–66, 81, 87, 88; remaining elements are being added) computed
-  independently for this plugin with PySCF, following the recipe
+  H–Lr (Z = 1–103, all 103 elements through the full actinide series)
+  computed independently for this plugin with PySCF, following the recipe
   published in the Multiwfn manual, section 6.3 (main group
   Z ≤ 18: UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC;
   transition metals: UHF/ANO-RCC in place of the unavailable UGBS;
-  scalar relativistic SFX2C-1e for Z > 18 in place of DKH2), each
-  integrating to exactly Z electrons. The raw radial densities are
-  stored in `scripts/free_atom_radial_densities.npz` and can be
-  refitted without PySCF; see
-  `scripts/generate_free_atom_densities.py`. For other elements a documented
-  two-shell Slater-type fallback is used for now, so weights there
-  are less quantitative.
+  lanthanides 57–71 and actinides 89–103: UB3LYP/SARC-DKH, with U and Np
+  at ROHF/SARC-DKH; scalar relativistic SFX2C-1e for Z > 18 in place of
+  DKH2), each integrating to exactly Z electrons. The raw radial densities
+  are stored in `scripts/free_atom_radial_densities.npz` and can be
+  refitted without PySCF; see `scripts/generate_free_atom_densities.py`.
+  For superheavy elements (Z > 103) a documented two-shell Slater-type
+  fallback is used.
 - Validation against Multiwfn 2026.12.26 binary output for the water
   dimer test fixture (same grid, fragments 1-3 / 4-6): δg_inter
   integral 0.0809 vs 0.0812, max 0.0345 vs 0.0349, correlation
@@ -97,9 +96,10 @@ validation reference, never as a source of parameters.
 - Free-atom densities: computed with PySCF (Sun et al.,
   *J. Chem. Phys.* **153**, 024109 (2020), Apache-2.0) following the
   recipe in Multiwfn manual section 6.3; basis sets cc-pVQZ
-  (Dunning, *J. Chem. Phys.* **90**, 1007–1023 (1989)) and ANO-RCC
+  (Dunning, *J. Chem. Phys.* **90**, 1007–1023 (1989)), ANO-RCC
   (Roos et al., *J. Phys. Chem. A* **109**, 6575–6579 (2005);
-  **112**, 11431–11435 (2008)). See
+  **112**, 11431–11435 (2008)), and SARC-DKH (Pantazis et al.,
+  *J. Chem. Theory Comput.* **8**, 1033–1045 (2012)). See
   `scripts/generate_free_atom_densities.py`.
 
 ## License
