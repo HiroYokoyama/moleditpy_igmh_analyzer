@@ -383,3 +383,47 @@ def test_numerical_regression_points_and_full_grid():
         [6.4213, 1.1246, 48.3797, 33.7800, 5.1373, 5.1572],
         atol=1e-3,
     )
+
+    # Additional full 3D grid regressions: aromatic benzene and heavy-atom ECP+EDF HI
+    extra_cases = [
+        (
+            "benzene.wfn",
+            0.45,
+            [[0, 1, 2, 6, 7, 8], [3, 4, 5, 9, 10, 11]],
+            (29, 26, 8),
+            4.08784054,
+            0.44630026,
+            8.27460247,
+            -10.47228639,
+        ),
+        (
+            "gaussian_hi_lanl2dz.wfx",
+            0.35,
+            [[0], [1]],
+            (10, 10, 19),
+            0.33058704,
+            0.20391684,
+            0.33058704,
+            -45.54712876,
+        ),
+    ]
+    for (
+        fname,
+        sp,
+        grps,
+        exp_shape,
+        exp_dgi,
+        exp_dgi_max,
+        exp_dgt,
+        exp_sl2,
+    ) in extra_cases:
+        g = igmh.compute_grid(load(fname), grps, spacing=sp, margin=1.5)
+        assert g is not None
+        assert g.shape == exp_shape, fname
+        dv_g = g.spacing**3
+        assert float(g.dg_inter.sum() * dv_g) == pytest.approx(exp_dgi, rel=1e-6), fname
+        assert float(g.dg_inter.max()) == pytest.approx(exp_dgi_max, rel=1e-6), fname
+        assert float(g.dg_total.sum() * dv_g) == pytest.approx(exp_dgt, rel=1e-6), fname
+        assert float(g.sign_lambda2_rho.sum() * dv_g) == pytest.approx(
+            exp_sl2, rel=1e-6
+        ), fname
