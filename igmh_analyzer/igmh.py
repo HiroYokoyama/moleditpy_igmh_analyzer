@@ -3,15 +3,36 @@
 No Qt here. Atomic units throughout; lengths become angstrom only when building
 a 3D mesh for the viewer.
 
+Definitions follow the original paper: with Hirshfeld atomic densities
+rho_i^H = w_i * rho and fragment densities rho_A = sum_{i in A} rho_i^H,
+
+    dg_total = sum_i |grad rho_i^H| - |grad rho|
+    dg_inter = sum_A |grad rho_A| - |grad rho|
+    dg_intra = dg_total - dg_inter
+
+(scalar gradient magnitudes).  The atomic gradient itself uses the
+special minus-sign form of the published method (erratum, ChemRxiv
+2022, doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual sec. 3.23.6),
+
+    grad rho_i^H := w_i * grad rho - rho * grad w_i,
+
+which is a defined descriptor, not the product-rule gradient of
+w_i * rho; the sum rule sum_i grad rho_i^H == grad rho still holds.
+When the fragments do not cover every
+atom, |grad rho| in dg_inter is replaced by |sum_A grad rho_A| so the
+subset quantity stays non-negative; the two coincide for full coverage,
+and dg_intra is then only a remainder (see evaluate_points).
+
 Reference:
-    T. Lu, Q. Chen, J. Comput. Chem. 43, 539-555 (2022).
+    T. Lu, Q. Chen, "Independent gradient model based on Hirshfeld
+    partition: A new method for visual study of interactions in
+    chemical systems", J. Comput. Chem. 43, 539-555 (2022).
+    doi:10.1002/jcc.26812
+    Erratum: ChemRxiv (2022), doi:10.26434/chemrxiv-2022-g1m34.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -20,16 +41,44 @@ import numpy as np
 
 from . import PLUGIN_VERSION
 from .promolecular import atomic_number, hirshfeld_weights
-from .wavefunction import BOHR_TO_ANGSTROM
+from .wavefunction import BOHR_TO_ANGSTROM, WfnError
 
-_LOG = logging.getLogger(__name__)
 _MIN_RHO = 1e-12
+#: Upper bound on grid points. The grid retains five float64 arrays
+#: (rho, dg_inter, dg_intra, dg_total, sign_lambda2_rho) = 40 bytes/point,
+#: so 20M points retain ~800 MB; slab buffers and isosurface/PyVista
+#: copies add transient memory on top.  This still prevents the multi-GB
+#: allocation an unchecked fine grid would request (water dimer at the
+#: GUI extremes spacing=0.05/margin=10 is ~110M points, ~4.4 GB retained).
+MAX_GRID_POINTS = 20_000_000
+
+
+def validate_wavefunction(wfn):
+    """Reject unphysical values in a loaded wavefunction.
+
+    Kept outside the canonical wavefunction.py, which is shared verbatim
+    across plugins; call right after loading.
+    """
+    for name, values in (
+        ("coordinates", wfn.coords),
+        ("charges", wfn.charges),
+        ("exponents", wfn.exponents),
+        ("coefficients", wfn.coefficients),
+        ("occupations", wfn.occupations),
+        ("core exponents", wfn.core_exponents),
+        ("core coefficients", wfn.core_coefficients),
+    ):
+        if not np.isfinite(values).all():
+            raise WfnError(f"The {name} of the file are not finite numbers.")
+    if (wfn.exponents <= 0).any():
+        raise WfnError("The file has a Gaussian exponent that is not positive.")
+    if (wfn.occupations < 0).any():
+        raise WfnError("The file has a negative orbital occupation.")
+    if (wfn.core_exponents <= 0).any():
+        raise WfnError("The file has a core-density exponent that is not positive.")
+    return wfn
 _CHUNK = 2048
 _THREADS = min(4, max(1, os.cpu_count() or 1))
-CACHE_DIR = os.path.join(
-    os.path.expanduser("~"), ".moleditpy", "igmh_analyzer", "cache"
-)
-
 #: Approximate covalent radii in bohr for automatic fragment splitting.
 _COVALENT_BOHR = {
     1: 0.60,
@@ -155,12 +204,18 @@ def parse_fragments(text, n_atoms):
                 pieces = tok.split("-")
                 if len(pieces) != 2:
                     raise ValueError(f"Invalid atom range '{tok}'.")
-                a, b = int(pieces[0]), int(pieces[1])
+                try:
+                    a, b = int(pieces[0]), int(pieces[1])
+                except ValueError:
+                    raise ValueError(f"Invalid atom range '{tok}'.") from None
                 if a < 1 or b < a or b > n_atoms:
                     raise ValueError(f"Atom range '{tok}' is outside 1..{n_atoms}.")
                 indices = list(range(a - 1, b))
             else:
-                a = int(tok)
+                try:
+                    a = int(tok)
+                except ValueError:
+                    raise ValueError(f"Invalid atom index '{tok}'.") from None
                 if a < 1 or a > n_atoms:
                     raise ValueError(f"Atom index {a} is outside 1..{n_atoms}.")
                 indices = [a - 1]
@@ -184,11 +239,30 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     *fragments* is a list of lists of 0-based atom indices.
     atom_inter_sum has shape (n_atoms,) and sums each atom's contribution to
     dg_inter over *points* (multiply by dV to get the integrated atomic contribution).
+    The atomic split is this plugin's own allocation rule, not the
+    atom-pair indices of Lu & Chen: each fragment is weighted by its share
+    of the fragment-gradient magnitude, and within a fragment atoms are
+    weighted by |grad_h_i| share, so contributions sum to the integrated
+    dg_inter.  Atoms in no fragment contribute zero, and with partial
+    fragment coverage dg_intra = max(dg_total - dg_inter, 0) is only a
+    remainder, not a within-fragment delta-g.
     Returns None if *cancelled* returns True during evaluation.
     """
+    if isinstance(chunk, bool) or not isinstance(chunk, (int, np.integer)) or chunk <= 0:
+        raise ValueError("Chunk size must be a positive integer.")
     pts = np.asarray(points, dtype=float).reshape(-1, 3)
     n = len(pts)
     n_atoms = len(wfn.symbols)
+    seen = set()
+    for group in fragments:
+        for idx in group:
+            if isinstance(idx, bool) or not isinstance(idx, (int, np.integer)) or not 0 <= idx < n_atoms:
+                raise ValueError(
+                    f"Fragment atom index {idx!r} is outside 0..{n_atoms - 1}."
+                )
+            if idx in seen:
+                raise ValueError(f"Atom {idx + 1} appears in more than one fragment.")
+            seen.add(idx)
     rho_out = np.empty(n, dtype=float)
     dgi_out = np.empty(n, dtype=float)
     dgia_out = np.empty(n, dtype=float)
@@ -203,14 +277,21 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
         sub = pts[start:end]
         rho, grad, hessian, _ = wfn.derivatives(sub)
         weights, grad_weights = hirshfeld_weights(wfn, sub)
-        # Hirshfeld atomic density gradient: grad(w_i * rho) = w_i * grad(rho) + rho * grad(w_i)
+        # IGMH as published (Lu & Chen 2022) and corrected in the erratum
+        # (ChemRxiv 2022, doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual
+        # sec. 3.23.6) defines the Hirshfeld atomic gradient with a minus
+        # sign, grad rho_i^H := w_i * grad(rho) - rho * grad(w_i).  This is
+        # a defined descriptor, not the product-rule gradient of w_i * rho.
+        # The sum rule still holds: sum_i grad rho_i^H == grad(rho), because
+        # sum_i w_i == 1 and sum_i grad(w_i) == 0.
         grad_h = (
-            weights[:, :, None] * grad[:, None, :] + rho[:, None, None] * grad_weights
+            weights[:, :, None] * grad[:, None, :] - rho[:, None, None] * grad_weights
         )  # (M, n_atoms, 3)
 
         grad_norm = np.linalg.norm(grad, axis=1)
-        g_igm_vec = np.abs(grad_h).sum(axis=1)  # (M, 3)
-        g_igm = np.linalg.norm(g_igm_vec, axis=1)
+        # Lu & Chen (2022): g_IGM is the scalar sum of atomic gradient
+        # magnitudes, not the norm of a componentwise-absolute sum.
+        g_igm = np.linalg.norm(grad_h, axis=2).sum(axis=1)
         dg_total = np.maximum(g_igm - grad_norm, 0.0)
 
         valid = rho > _MIN_RHO
@@ -218,8 +299,10 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
             frag_grads = np.stack(
                 [grad_h[:, grp, :].sum(axis=1) for grp in fragments], axis=1
             )  # (M, n_frag, 3)
-            g_inter_vec = np.abs(frag_grads).sum(axis=1)  # (M, 3)
-            g_inter = np.linalg.norm(g_inter_vec, axis=1)
+            g_inter = np.linalg.norm(frag_grads, axis=2).sum(axis=1)
+            # For full fragment coverage sum_A grad rho_A == grad rho, so
+            # this is dg_inter = sum_A |grad rho_A| - |grad rho| as in the
+            # paper; for partial coverage it keeps the subset form >= 0.
             frag_sum_norm = np.linalg.norm(frag_grads.sum(axis=1), axis=1)
             dg_inter = np.maximum(g_inter - frag_sum_norm, 0.0)
             dg_inter_valid = np.where(valid, dg_inter, 0.0)
@@ -261,9 +344,9 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
 
 
 def grid_axes(wfn, spacing=0.20, margin=3.0):
-    if spacing <= 0:
+    if not np.isfinite(spacing) or spacing <= 0:
         raise ValueError("Grid spacing must be positive.")
-    if margin < 0:
+    if not np.isfinite(margin) or margin < 0:
         raise ValueError("Grid margin must be non-negative.")
     if len(wfn.coords) == 0:
         raise ValueError("Wavefunction has no atoms.")
@@ -277,8 +360,14 @@ def compute_grid(
     wfn, fragments, spacing=0.20, margin=3.0, progress=None, cancelled=None
 ):
     """Evaluate IGMH fields on a regular 3D Cartesian grid covering *wfn*."""
+    validate_wavefunction(wfn)
     xs, ys, zs = grid_axes(wfn, spacing=spacing, margin=margin)
     nx, ny, nz = len(xs), len(ys), len(zs)
+    if nx * ny * nz > MAX_GRID_POINTS:
+        raise ValueError(
+            f"Grid would hold {nx * ny * nz:,} points; increase the spacing "
+            f"or reduce the margin (limit {MAX_GRID_POINTS:,})."
+        )
     yy, zz = np.meshgrid(ys, zs, indexing="ij")
     yz = np.column_stack([yy.ravel(), zz.ravel()])
     plane_n = len(yz)
@@ -362,90 +451,6 @@ def field_array(grid, quantity="dg_inter"):
     if quantity == "sign_lambda2_rho":
         return grid.sign_lambda2_rho
     raise ValueError(f"Unknown IGMH quantity: {quantity}")
-
-
-def cache_key(path, fragments, spacing, margin, version=PLUGIN_VERSION):
-    """Return a deterministic SHA-256 cache key for a file and calculation settings."""
-    hasher = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while True:
-            block = handle.read(65536)
-            if not block:
-                break
-            hasher.update(block)
-    meta = {
-        "fragments": [sorted(int(i) for i in g) for g in fragments],
-        "spacing": round(float(spacing), 6),
-        "margin": round(float(margin), 6),
-        "version": str(version),
-    }
-    hasher.update(json.dumps(meta, sort_keys=True, separators=(",", ":")).encode())
-    return hasher.hexdigest()
-
-
-def save_cache(grid, key, cache_dir=None):
-    """Persist *grid* to *cache_dir*/<key>.npz atomically."""
-    if not key:
-        return None
-    base_dir = CACHE_DIR if cache_dir is None else cache_dir
-    target = os.path.join(base_dir, f"{key}.npz")
-    tmp = os.path.join(base_dir, f".{key}.{os.getpid()}.tmp.npz")
-    try:
-        os.makedirs(base_dir, exist_ok=True)
-        np.savez_compressed(
-            tmp,
-            origin=np.asarray(grid.origin, dtype=float),
-            spacing=np.array(float(grid.spacing), dtype=float),
-            fragments_json=np.array(json.dumps(grid.fragments)),
-            rho=np.asarray(grid.rho, dtype=float),
-            dg_inter=np.asarray(grid.dg_inter, dtype=float),
-            dg_intra=np.asarray(grid.dg_intra, dtype=float),
-            dg_total=np.asarray(grid.dg_total, dtype=float),
-            sign_lambda2_rho=np.asarray(grid.sign_lambda2_rho, dtype=float),
-            atom_dg_inter=np.asarray(grid.atom_dg_inter, dtype=float),
-            version=np.array(str(grid.version)),
-        )
-        os.replace(tmp, target)
-        return target
-    except OSError as exc:
-        _LOG.warning("IGMH Analyzer: saving grid cache failed: %s", exc)
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
-        return None
-
-
-def load_cache(key, cache_dir=None, version=PLUGIN_VERSION):
-    """Load a cached IgmhGrid for *key* from *cache_dir*, or return None on miss."""
-    if not key:
-        return None
-    base_dir = CACHE_DIR if cache_dir is None else cache_dir
-    target = os.path.join(base_dir, f"{key}.npz")
-    if not os.path.isfile(target):
-        return None
-    try:
-        with np.load(target, allow_pickle=False) as data:
-            cached_ver = str(data["version"].item())
-            if cached_ver != str(version):
-                return None
-            fragments = json.loads(str(data["fragments_json"].item()))
-            return IgmhGrid(
-                origin=np.array(data["origin"], dtype=float),
-                spacing=float(data["spacing"].item()),
-                fragments=[[int(i) for i in g] for g in fragments],
-                rho=np.array(data["rho"], dtype=float),
-                dg_inter=np.array(data["dg_inter"], dtype=float),
-                dg_intra=np.array(data["dg_intra"], dtype=float),
-                dg_total=np.array(data["dg_total"], dtype=float),
-                sign_lambda2_rho=np.array(data["sign_lambda2_rho"], dtype=float),
-                atom_dg_inter=np.array(data["atom_dg_inter"], dtype=float),
-                version=cached_ver,
-            )
-    except (OSError, ValueError, KeyError, EOFError, json.JSONDecodeError) as exc:
-        _LOG.warning("IGMH Analyzer: loading grid cache failed: %s", exc)
-        return None
 
 
 def write_cube(path, wfn, grid, quantity="dg_inter"):

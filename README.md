@@ -28,9 +28,79 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 3. Click **Open WFN/WFX File...** — fragments are auto-detected from covalent connectivity (e.g. `1-3; 4-6`) and can be edited freely.
 4. Click **Calculate IGMH Grid**, then switch between δg_inter, δg_intra, and δg_total, adjust isovalue/colors/opacity interactively, or open **2D Scatter Plot...**.
 
+## Notes
+
+- δg definitions follow Lu & Chen (2022): δg_total = Σᵢ|∇ρᵢᴴ| − |∇ρ|,
+  δg_inter = Σ_A|∇ρ_A| − |∇ρ| (scalar gradient magnitudes), and
+  δg_intra = δg_total − δg_inter. The atomic gradient uses the
+  published special form ∇ρᵢᴴ := wᵢ∇ρ − ρ∇wᵢ (erratum, ChemRxiv
+  2022, doi:10.26434/chemrxiv-2022-g1m34), a defined descriptor rather
+  than the product-rule gradient of wᵢρ; the sum rule
+  Σᵢ∇ρᵢᴴ = ∇ρ still holds.
+- Hirshfeld weights use spherically averaged free-atom densities for
+  H–La, Nd–Dy, Tl, Fr and Ra
+  (Z = 1–57, 60–66, 81, 87, 88; remaining elements are being added) computed
+  independently for this plugin with PySCF, following the recipe
+  published in the Multiwfn manual, section 6.3 (main group
+  Z ≤ 18: UB3LYP/cc-pVQZ; main group Z > 18: UB3LYP/ANO-RCC;
+  transition metals: UHF/ANO-RCC in place of the unavailable UGBS;
+  scalar relativistic SFX2C-1e for Z > 18 in place of DKH2), each
+  integrating to exactly Z electrons. The raw radial densities are
+  stored in `scripts/free_atom_radial_densities.npz` and can be
+  refitted without PySCF; see
+  `scripts/generate_free_atom_densities.py`. For other elements a documented
+  two-shell Slater-type fallback is used for now, so weights there
+  are less quantitative.
+- Validation against Multiwfn 2026.12.26 binary output for the water
+  dimer test fixture (same grid, fragments 1-3 / 4-6): δg_inter
+  integral 0.0809 vs 0.0812, max 0.0345 vs 0.0349, correlation
+  0.99991; δg_total integral 1.718 vs 1.720, correlation 0.99999;
+  sign(λ₂)ρ agrees exactly. See tests/README.md.
+
+- Atomic δg_inter contributions use this plugin's allocation rule (fragment
+  share of fragment-gradient magnitude, then |∇ρ_i^H| share within the
+  fragment), not the atom-pair indices of Lu & Chen; they sum to the
+  integrated δg_inter.
+- Atoms left out of every fragment contribute nothing, and with such partial
+  coverage δg_intra is only the remainder max(δg_total − δg_inter, 0), not a
+  within-fragment δg. A single fragment gives δg_inter = 0 by definition.
+- For ECP wavefunctions without core density, a warning is shown and δg /
+  sign(λ₂)ρ use the valence density only.
+
+## Provenance
+
+This is an independent implementation. It follows the definitions
+in Lu & Chen, *J. Comput. Chem.* **43**, 539–555 (2022), its
+erratum (ChemRxiv 2022, doi:10.26434/chemrxiv-2022-g1m34), and the
+definition/recipe sections of the Multiwfn manual (sections 3.23
+and 6.3). No Multiwfn source code and no Multiwfn atomic density
+table or other data was read or copied. The free-atom densities
+were computed independently with PySCF following the published
+recipe; the generation script and the raw radial density data are
+included in `scripts/`. Multiwfn (binary) output was used only as a
+validation reference, never as a source of parameters.
+
 ## Reference
 
-- T. Lu, Q. Chen, *J. Comput. Chem.* **43**, 539–555 (2022).
+- T. Lu, Q. Chen, "Independent gradient model based on Hirshfeld
+  partition: A new method for visual study of interactions in chemical
+  systems", *J. Comput. Chem.* **43**, 539–555 (2022).
+  [doi:10.1002/jcc.26812](https://doi.org/10.1002/jcc.26812);
+  erratum, ChemRxiv (2022),
+  [doi:10.26434/chemrxiv-2022-g1m34](https://doi.org/10.26434/chemrxiv-2022-g1m34)
+- T. Lu, F. Chen, "Multiwfn: A multifunctional wavefunction
+  analyzer", *J. Comput. Chem.* **33**, 580–592 (2012).
+  [doi:10.1002/jcc.22885](https://doi.org/10.1002/jcc.22885)
+- T. Lu, "A comprehensive electron wavefunction analysis toolbox
+  for chemists, Multiwfn", *J. Chem. Phys.* **161**, 082503 (2024).
+  [doi:10.1063/5.0216272](https://doi.org/10.1063/5.0216272)
+- Free-atom densities: computed with PySCF (Sun et al.,
+  *J. Chem. Phys.* **153**, 024109 (2020), Apache-2.0) following the
+  recipe in Multiwfn manual section 6.3; basis sets cc-pVQZ
+  (Dunning, *J. Chem. Phys.* **90**, 1007–1023 (1989)) and ANO-RCC
+  (Roos et al., *J. Phys. Chem. A* **109**, 6575–6579 (2005);
+  **112**, 11431–11435 (2008)). See
+  `scripts/generate_free_atom_densities.py`.
 
 ## License
 

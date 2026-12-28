@@ -110,13 +110,12 @@ class _GridWorker(QThread):
     finished_grid = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, wfn, fragments, spacing, margin, cache_key=None, parent=None):
+    def __init__(self, wfn, fragments, spacing, margin, parent=None):
         super().__init__(parent)
         self.wfn = wfn
         self.fragments = fragments
         self.spacing = spacing
         self.margin = margin
-        self.cache_key = cache_key
 
     def run(self):
         try:
@@ -128,13 +127,18 @@ class _GridWorker(QThread):
                 progress=lambda msg, frac: self.progressed.emit(msg, frac),
                 cancelled=self.isInterruptionRequested,
             )
+        except MemoryError:
+            if not self.isInterruptionRequested():
+                self.failed.emit(
+                    "Out of memory evaluating the IGMH grid; "
+                    "increase the spacing or reduce the margin."
+                )
+            return
         except (RuntimeError, ValueError, OSError) as exc:
             if not self.isInterruptionRequested():
                 self.failed.emit(str(exc))
             return
         if not self.isInterruptionRequested() and grid is not None:
-            if self.cache_key:
-                igmh.save_cache(grid, self.cache_key)
             self.finished_grid.emit(grid)
 
 
@@ -185,6 +189,7 @@ class IgmhDialog(QDialog):
         self.frag_edit = QLineEdit()
         self.frag_edit.setPlaceholderText("e.g. 1-3; 4-6")
         self.frag_edit.textChanged.connect(self._update_fragment_summary)
+        self.frag_edit.textChanged.connect(self._invalidate_results)
         frag_row.addWidget(self.frag_edit, 1)
         self.auto_frag_button = QPushButton("Auto-detect")
         self.auto_frag_button.setAutoDefault(False)
@@ -204,6 +209,7 @@ class IgmhDialog(QDialog):
         self.spacing_spin.setDecimals(2)
         self.spacing_spin.setSingleStep(0.02)
         self.spacing_spin.setValue(self.settings["grid_spacing"])
+        self.spacing_spin.valueChanged.connect(self._invalidate_results)
         grid_form.addRow("Spacing (bohr):", self.spacing_spin)
 
         self.margin_spin = QDoubleSpinBox()
@@ -211,6 +217,7 @@ class IgmhDialog(QDialog):
         self.margin_spin.setDecimals(1)
         self.margin_spin.setSingleStep(0.5)
         self.margin_spin.setValue(self.settings["grid_margin"])
+        self.margin_spin.valueChanged.connect(self._invalidate_results)
         grid_form.addRow("Margin (bohr):", self.margin_spin)
 
         calc_row = QHBoxLayout()
@@ -319,6 +326,13 @@ class IgmhDialog(QDialog):
             QHeaderView.ResizeMode.Stretch
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setToolTip(
+            "Atomic delta-g_inter split: fragments are weighted by their "
+            "share of the fragment-gradient magnitude, atoms within a "
+            "fragment by |grad_h| share (this plugin's allocation rule, "
+            "not Lu & Chen atom-pair indices). Contributions sum to the "
+            "integrated delta-g_inter."
+        )
         layout.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
@@ -344,6 +358,18 @@ class IgmhDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
+    def _invalidate_results(self, *_args):
+        if self.grid is None:
+            return
+        self.grid = None
+        self.table.setRowCount(0)
+        self.scatter_button.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self.cube_button.setEnabled(False)
+        self.close_scatter()
+        self.clear_overlay()
+        self.status.setText("Fragments or grid settings changed; recalculate.")
+
     def _on_color_range(self):
         cmin, cmax = self.cmin_spin.value(), self.cmax_spin.value()
         if cmin < cmax:
@@ -361,7 +387,17 @@ class IgmhDialog(QDialog):
             self.frag_summary.setText(f"Invalid fragments: {exc}")
             return
         sizes = ", ".join(f"F{i + 1}: {len(g)} atoms" for i, g in enumerate(groups))
-        self.frag_summary.setText(f"{len(groups)} fragment(s) ({sizes})")
+        covered = sum(len(g) for g in groups)
+        note = ""
+        if len(groups) == 1:
+            note = " Single fragment: delta-g_inter is zero by definition."
+        elif covered < len(self.wfn.symbols):
+            note = (
+                f" {len(self.wfn.symbols) - covered} atom(s) in no fragment: "
+                "they contribute nothing and delta-g_intra is only the "
+                "remainder max(delta-g_total - delta-g_inter, 0)."
+            )
+        self.frag_summary.setText(f"{len(groups)} fragment(s) ({sizes}).{note}")
 
     def detect_fragments(self):
         if self.wfn is None:
@@ -410,7 +446,7 @@ class IgmhDialog(QDialog):
     def load_file(self, path, expected=None, fragments_text=None):
         self._stop_worker()
         try:
-            wfn = read_wfn(path)
+            wfn = igmh.validate_wavefunction(read_wfn(path))
         except (OSError, WfnError) as exc:
             QMessageBox.critical(
                 self, "IGMH Analyzer", f"Could not read wavefunction:\n{exc}"
@@ -434,9 +470,18 @@ class IgmhDialog(QDialog):
         self.scatter_button.setEnabled(False)
         self.export_button.setEnabled(False)
         self.cube_button.setEnabled(False)
+        missing = wfn.missing_cores()
+        ecp_note = ""
+        if missing:
+            names = ", ".join(f"{wfn.symbols[i]}{i + 1}" for i in missing)
+            ecp_note = (
+                f" Warning: core density is missing (ECP) for {names}; "
+                "delta-g and sign(lambda2)rho use the valence density only."
+            )
         self.file_label.setText(
             f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
             f"{wfn.electrons:g} electrons)"
+            + (" [ECP: core density missing]" if missing else "")
         )
         self.file_label.setToolTip(path)
         if isinstance(fragments_text, str) and fragments_text.strip():
@@ -444,7 +489,9 @@ class IgmhDialog(QDialog):
         else:
             self.detect_fragments()
         self.show_molecule(expected)
-        self.status.setText("Verify fragments and press Calculate IGMH Grid.")
+        self.status.setText(
+            "Verify fragments and press Calculate IGMH Grid." + ecp_note
+        )
         return True
 
     def show_molecule(self, present=None):
@@ -534,27 +581,19 @@ class IgmhDialog(QDialog):
         )
         settings.save_settings(self.settings)
 
-        key = None
-        if self.path and os.path.isfile(self.path):
-            try:
-                key = igmh.cache_key(self.path, fragments, spacing, margin)
-            except OSError:
-                key = None
-        if key is not None:
-            cached = igmh.load_cache(key)
-            if cached is not None:
-                self._on_finished(cached, cached=True)
-                return
-
         self.open_button.setEnabled(False)
         self.calc_button.setEnabled(False)
+        self.frag_edit.setEnabled(False)
+        self.auto_frag_button.setEnabled(False)
+        self.spacing_spin.setEnabled(False)
+        self.margin_spin.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setValue(0)
         self.progress.setVisible(True)
         self.status.setText("Calculating IGMH grid...")
 
         worker = _GridWorker(
-            self.wfn, fragments, spacing, margin, cache_key=key, parent=self
+            self.wfn, fragments, spacing, margin, parent=self
         )
         worker.progressed.connect(self._on_progress)
         worker.finished_grid.connect(self._on_finished)
@@ -594,8 +633,37 @@ class IgmhDialog(QDialog):
             for col, text in enumerate(vals):
                 self.table.setItem(i, col, QTableWidgetItem(text))
 
-    def _on_finished(self, grid, cached=False):
+    def _settings_match_worker(self):
+        worker = self._worker
+        if worker is None or self.wfn is None:
+            return False
+        if self.spacing_spin.value() != worker.spacing:
+            return False
+        if self.margin_spin.value() != worker.margin:
+            return False
+        try:
+            fragments = igmh.parse_fragments(
+                self.frag_edit.text(), len(self.wfn.symbols)
+            )
+        except ValueError:
+            return False
+        return fragments == [list(g) for g in worker.fragments]
+
+    def _on_finished(self, grid):
         if self.sender() is not None and self.sender() is not self._worker:
+            return
+        if not self._settings_match_worker():
+            self.grid = None
+            self.table.setRowCount(0)
+            self.scatter_button.setEnabled(False)
+            self.export_button.setEnabled(False)
+            self.cube_button.setEnabled(False)
+            self.close_scatter()
+            self.clear_overlay()
+            self.status.setText(
+                "Fragments or grid settings changed during calculation; "
+                "recalculate."
+            )
             return
         self.grid = grid
         self._populate_table()
@@ -603,9 +671,8 @@ class IgmhDialog(QDialog):
         self.export_button.setEnabled(True)
         self.cube_button.setEnabled(True)
         nx, ny, nz = grid.shape
-        prefix = "Done (cached)" if cached else "Done"
         self.status.setText(
-            f"{prefix}: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
+            f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
             f"{len(grid.fragments)} fragment(s))."
         )
         self.draw()
@@ -629,6 +696,10 @@ class IgmhDialog(QDialog):
         self.progress.setVisible(False)
         self.open_button.setEnabled(True)
         self.calc_button.setEnabled(self.wfn is not None)
+        self.frag_edit.setEnabled(True)
+        self.auto_frag_button.setEnabled(self.wfn is not None)
+        self.spacing_spin.setEnabled(True)
+        self.margin_spin.setEnabled(True)
         self.cancel_button.setEnabled(False)
 
     def _stop_worker(self):
@@ -646,11 +717,15 @@ class IgmhDialog(QDialog):
                 except (RuntimeError, TypeError):
                     pass
             worker.requestInterruption()
-            worker.wait(5000)
+            worker.wait()
             worker.deleteLater()
             self.progress.setVisible(False)
             self.open_button.setEnabled(True)
             self.calc_button.setEnabled(self.wfn is not None)
+            self.frag_edit.setEnabled(True)
+            self.auto_frag_button.setEnabled(self.wfn is not None)
+            self.spacing_spin.setEnabled(True)
+            self.margin_spin.setEnabled(True)
             self.cancel_button.setEnabled(False)
 
     def clear_overlay(self):
@@ -781,6 +856,10 @@ class IgmhDialog(QDialog):
 
     def restore(self, path, fragments=None, options=None):
         self._stop_worker()
+        # Spins below are set with signals blocked, so _invalidate_results
+        # would not run; clear any old grid now so a failed load cannot
+        # leave it exportable under the restored settings.
+        self._invalidate_results()
         if isinstance(options, dict):
             self.settings = settings.sanitize({**self.settings, **options})
             widgets = (

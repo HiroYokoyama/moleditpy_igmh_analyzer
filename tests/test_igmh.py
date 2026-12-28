@@ -45,6 +45,10 @@ def test_auto_fragments_and_parser():
         igmh.parse_fragments("1-3; 3-6", 6)  # overlapping atom 3
     with pytest.raises(ValueError):
         igmh.parse_fragments("1-7", 6)  # out of range
+    with pytest.raises(ValueError, match="Invalid atom"):
+        igmh.parse_fragments("a; 4-6", 6)
+    with pytest.raises(ValueError, match="Invalid atom"):
+        igmh.parse_fragments("1-x; 4-6", 6)
 
 
 def test_water_dimer_igmh_grid_and_isosurface():
@@ -159,14 +163,16 @@ def test_partial_fragment_coverage_dg_inter_matches_subset_definition():
     )
     _rho, dgi, _dgia, _dgt, _sl2, asum = igmh.evaluate_points(wfn, pts, fragments)
 
-    # Independently compute exact subset dg_inter = || |grad_F1| + |grad_F2| || - || grad_F1 + grad_F2 ||
+    # Independently compute the Lu & Chen subset form
+    # dg_inter = |grad_F1| + |grad_F2| - |grad_F1 + grad_F2| (scalar magnitudes)
     rho_ref, grad_ref, _, _ = wfn.derivatives(pts)
     w, gw = promolecular.hirshfeld_weights(wfn, pts)
-    grad_h = w[:, :, None] * grad_ref[:, None, :] + rho_ref[:, None, None] * gw
+    grad_h = w[:, :, None] * grad_ref[:, None, :] - rho_ref[:, None, None] * gw
     g1 = grad_h[:, o_indices[0], :]
     g2 = grad_h[:, o_indices[1], :]
     expected = np.maximum(
-        np.linalg.norm(np.abs(g1) + np.abs(g2), axis=1)
+        np.linalg.norm(g1, axis=1)
+        + np.linalg.norm(g2, axis=1)
         - np.linalg.norm(g1 + g2, axis=1),
         0.0,
     )
@@ -203,56 +209,20 @@ def test_compute_grid_cancellation_and_grid_axes_validation():
         igmh.grid_axes(wfn, spacing=0.0)
     with pytest.raises(ValueError):
         igmh.grid_axes(wfn, margin=-1.0)
+    with pytest.raises(ValueError):
+        igmh.grid_axes(wfn, spacing=float("nan"))
+    with pytest.raises(ValueError):
+        igmh.grid_axes(wfn, margin=float("inf"))
+    with pytest.raises(ValueError, match="more than one fragment"):
+        igmh.evaluate_points(wfn, np.zeros((1, 3)), [[0, 1], [1, 2]])
+    with pytest.raises(ValueError, match="outside"):
+        igmh.evaluate_points(wfn, np.zeros((1, 3)), [[0], [99]])
 
     class EmptyWfn:
         coords = np.zeros((0, 3))
 
     with pytest.raises(ValueError):
         igmh.grid_axes(EmptyWfn())
-
-
-def test_disk_cache_roundtrip_and_invalidation(tmp_path):
-    wfn_path = os.path.join(FOLDER, "water_dimer.wfn")
-    wfn = load("water_dimer.wfn")
-    groups = igmh.auto_fragments(wfn)
-    grid = igmh.compute_grid(wfn, groups, spacing=0.50, margin=1.0)
-    assert grid is not None
-
-    cache_dir = str(tmp_path / "cache")
-    key = igmh.cache_key(wfn_path, groups, 0.50, 1.0)
-    assert igmh.load_cache(key, cache_dir=cache_dir) is None
-
-    saved = igmh.save_cache(grid, key, cache_dir=cache_dir)
-    assert saved is not None and os.path.isfile(saved)
-
-    loaded = igmh.load_cache(key, cache_dir=cache_dir)
-    assert loaded is not None
-    assert np.allclose(loaded.origin, grid.origin)
-    assert loaded.spacing == pytest.approx(grid.spacing)
-    assert loaded.fragments == grid.fragments
-    assert np.allclose(loaded.rho, grid.rho)
-    assert np.allclose(loaded.dg_inter, grid.dg_inter)
-    assert np.allclose(loaded.dg_intra, grid.dg_intra)
-    assert np.allclose(loaded.dg_total, grid.dg_total)
-    assert np.allclose(loaded.sign_lambda2_rho, grid.sign_lambda2_rho)
-    assert np.allclose(loaded.atom_dg_inter, grid.atom_dg_inter)
-
-    # Invalidation on spacing, margin, fragments, version, or file content change
-    assert igmh.cache_key(wfn_path, groups, 0.40, 1.0) != key
-    assert igmh.cache_key(wfn_path, groups, 0.50, 1.5) != key
-    assert igmh.cache_key(wfn_path, [[0, 1, 2, 3, 4, 5]], 0.50, 1.0) != key
-    assert igmh.cache_key(wfn_path, groups, 0.50, 1.0, version="9.9.9") != key
-    assert igmh.load_cache(key, cache_dir=cache_dir, version="9.9.9") is None
-
-    copy_wfn = tmp_path / "modified.wfn"
-    with open(wfn_path, "rb") as src:
-        copy_wfn.write_bytes(src.read() + b"\n")
-    assert igmh.cache_key(str(copy_wfn), groups, 0.50, 1.0) != key
-
-    # Corrupt cache file returns None cleanly
-    with open(saved, "wb") as handle:
-        handle.write(b"not a valid npz file")
-    assert igmh.load_cache(key, cache_dir=cache_dir) is None
 
 
 def test_write_cube_format(tmp_path):
@@ -300,3 +270,77 @@ def test_write_cube_format(tmp_path):
         expected = igmh.field_array(grid, qty).ravel(order="C")
         assert len(values) == len(expected)
         assert np.allclose(values, expected, rtol=1e-4, atol=1e-8)
+
+
+def test_free_atom_densities_integrate_to_z():
+    for z in range(1, 55):
+        assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-9), z
+    assert promolecular._atom_params(0) == ()
+
+
+def test_dg_definitions_are_scalar_magnitude_sums():
+    # Lu & Chen (2022) + erratum (ChemRxiv 2022,
+    # doi:10.26434/chemrxiv-2022-g1m34): grad rho_i^H :=
+    # w_i grad rho - rho grad w_i (minus sign, not the product rule);
+    # dg_total = sum_i |grad rho_i^H| - |grad rho| and
+    # dg_inter = sum_A |grad rho_A| - |grad rho| for full coverage.
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    pts = np.array([[0.0, 0.0, 0.0], [0.5, 0.3, -0.2], [-2.0, 1.0, 0.5]])
+    _rho, dgi, dgia, dgt, _sl2, _asum = igmh.evaluate_points(wfn, pts, groups)
+    rho, grad, _hess, _ = wfn.derivatives(pts)
+    w, gw = promolecular.hirshfeld_weights(wfn, pts)
+    grad_h = w[:, :, None] * grad[:, None, :] - rho[:, None, None] * gw
+    grad_norm = np.linalg.norm(grad, axis=1)
+    expected_total = np.maximum(
+        np.linalg.norm(grad_h, axis=2).sum(axis=1) - grad_norm, 0.0
+    )
+    frag_grads = np.stack([grad_h[:, g, :].sum(axis=1) for g in groups], axis=1)
+    expected_inter = np.maximum(
+        np.linalg.norm(frag_grads, axis=2).sum(axis=1) - grad_norm, 0.0
+    )
+    assert dgt == pytest.approx(expected_total, rel=1e-12)
+    assert dgi == pytest.approx(expected_inter, rel=1e-12)
+    assert dgia == pytest.approx(
+        np.maximum(expected_total - expected_inter, 0.0), rel=1e-12
+    )
+    # Sum rule holds for the minus-sign form too: sum_i w_i == 1 and
+    # sum_i grad(w_i) == 0, so sum_i grad rho_i^H == grad rho.
+    assert w.sum(axis=1) == pytest.approx(np.ones(len(pts)), abs=1e-12)
+    assert np.abs(gw.sum(axis=1)).max() < 1e-12
+    assert grad_h.sum(axis=1) == pytest.approx(grad, abs=1e-12)
+
+
+def test_chunk_and_bool_index_validation():
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    for bad_chunk in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="Chunk"):
+            igmh.evaluate_points(wfn, np.zeros((1, 3)), groups, chunk=bad_chunk)
+    with pytest.raises(ValueError, match="outside"):
+        igmh.evaluate_points(wfn, np.zeros((1, 3)), [[True], [1]])
+
+
+def test_grid_point_cap_and_wavefunction_validation():
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    with pytest.raises(ValueError, match="limit"):
+        igmh.compute_grid(wfn, groups, spacing=0.05, margin=10.0)
+    # 20M points x 5 float64 arrays = 800 MB retained
+    assert igmh.MAX_GRID_POINTS * 5 * 8 <= 800_000_000
+
+    assert igmh.validate_wavefunction(wfn) is wfn
+    orig = wfn.exponents.copy()
+    try:
+        wfn.exponents[0] = -1.0
+        with pytest.raises(Exception, match="exponent"):
+            igmh.validate_wavefunction(wfn)
+        wfn.exponents[:] = orig
+        wfn.core_exponents = np.array([-1.0])
+        wfn.core_coefficients = np.array([1.0])
+        with pytest.raises(Exception, match="core-density exponent"):
+            igmh.validate_wavefunction(wfn)
+    finally:
+        wfn.exponents[:] = orig
+        wfn.core_exponents = np.zeros(0)
+        wfn.core_coefficients = np.zeros(0)
