@@ -77,6 +77,8 @@ def validate_wavefunction(wfn):
     if (wfn.core_exponents <= 0).any():
         raise WfnError("The file has a core-density exponent that is not positive.")
     return wfn
+
+
 _CHUNK = 2048
 _THREADS = min(4, max(1, os.cpu_count() or 1))
 #: Approximate covalent radii in bohr for automatic fragment splitting.
@@ -248,7 +250,11 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     remainder, not a within-fragment delta-g.
     Returns None if *cancelled* returns True during evaluation.
     """
-    if isinstance(chunk, bool) or not isinstance(chunk, (int, np.integer)) or chunk <= 0:
+    if (
+        isinstance(chunk, bool)
+        or not isinstance(chunk, (int, np.integer))
+        or chunk <= 0
+    ):
         raise ValueError("Chunk size must be a positive integer.")
     pts = np.asarray(points, dtype=float).reshape(-1, 3)
     n = len(pts)
@@ -256,7 +262,11 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     seen = set()
     for group in fragments:
         for idx in group:
-            if isinstance(idx, bool) or not isinstance(idx, (int, np.integer)) or not 0 <= idx < n_atoms:
+            if (
+                isinstance(idx, bool)
+                or not isinstance(idx, (int, np.integer))
+                or not 0 <= idx < n_atoms
+            ):
                 raise ValueError(
                     f"Fragment atom index {idx!r} is outside 0..{n_atoms - 1}."
                 )

@@ -15,7 +15,7 @@ density below is calculated from scratch with PySCF:
 - transition metals (21-30, 39-48, 72-80): unrestricted
   HF/ANO-RCC (the manual's UGBS basis is not available in PySCF;
   ANO-RCC is the closest all-electron basis in its library);
-- lanthanides (57-71) and actinides (89-94): unrestricted
+- lanthanides (57-71) and actinides (89-103): unrestricted
   B3LYP/SARC-DKH, except U and Np at ROHF/SARC-DKH, as in the
   manual; Fr and Ra have no SARC-DKH basis in PySCF and use
   B3LYP/ANO-RCC;
@@ -50,7 +50,7 @@ Set FREE_ATOM_RAW_DIR to also store per-element raw radial densities
 (r in bohr, rho in e/bohr^3); the combined raw data shipped in
 scripts/free_atom_radial_densities.npz can be refitted without PySCF:
 python scripts/generate_free_atom_densities.py --refit [Z ...]
-With no arguments all Z = 1..94 are generated; per-element method
+With no arguments all Z = 1..103 are generated; per-element method
 and convergence are reported on stderr.
 """
 
@@ -60,25 +60,220 @@ import sys
 import numpy as np
 from scipy.optimize import nnls
 
-SYMBOLS = (
-    "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn "
-    "Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag "
-    "Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm "
-    "Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa "
-    "U Np Pu"
-).split()
+SYMBOLS = [
+    "H",
+    "He",
+    "Li",
+    "Be",
+    "B",
+    "C",
+    "N",
+    "O",
+    "F",
+    "Ne",
+    "Na",
+    "Mg",
+    "Al",
+    "Si",
+    "P",
+    "S",
+    "Cl",
+    "Ar",
+    "K",
+    "Ca",
+    "Sc",
+    "Ti",
+    "V",
+    "Cr",
+    "Mn",
+    "Fe",
+    "Co",
+    "Ni",
+    "Cu",
+    "Zn",
+    "Ga",
+    "Ge",
+    "As",
+    "Se",
+    "Br",
+    "Kr",
+    "Rb",
+    "Sr",
+    "Y",
+    "Zr",
+    "Nb",
+    "Mo",
+    "Tc",
+    "Ru",
+    "Rh",
+    "Pd",
+    "Ag",
+    "Cd",
+    "In",
+    "Sn",
+    "Sb",
+    "Te",
+    "I",
+    "Xe",
+    "Cs",
+    "Ba",
+    "La",
+    "Ce",
+    "Pr",
+    "Nd",
+    "Pm",
+    "Sm",
+    "Eu",
+    "Gd",
+    "Tb",
+    "Dy",
+    "Ho",
+    "Er",
+    "Tm",
+    "Yb",
+    "Lu",
+    "Hf",
+    "Ta",
+    "W",
+    "Re",
+    "Os",
+    "Ir",
+    "Pt",
+    "Au",
+    "Hg",
+    "Tl",
+    "Pb",
+    "Bi",
+    "Po",
+    "At",
+    "Rn",
+    "Fr",
+    "Ra",
+    "Ac",
+    "Th",
+    "Pa",
+    "U",
+    "Np",
+    "Pu",
+    "Am",
+    "Cm",
+    "Bk",
+    "Cf",
+    "Es",
+    "Fm",
+    "Md",
+    "No",
+    "Lr",
+]
 # Ground-state 2S values.
 SPINS = [
-    1, 0, 1, 0, 1, 2, 3, 2, 1, 0, 1, 0, 1, 2, 3, 2, 1, 0,
-    1, 0, 1, 2, 3, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0,
-    1, 0, 1, 2, 5, 6, 5, 4, 3, 0, 1, 0, 1, 2, 3, 2, 1, 0,
-    1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 4, 3, 2, 1, 0, 1, 2,
-    3, 4, 5, 4, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0, 1, 0, 1, 2,
-    3, 4, 5, 6,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    1,
+    2,
+    3,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    5,
+    6,
+    5,
+    4,
+    3,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    1,
+    2,
+    3,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    5,
+    4,
+    3,
+    2,
+    1,
+    0,
+    1,
 ]
 ZETAS = np.geomspace(0.015, 3.0, 28)
 TRANSITION_METALS = set(range(21, 31)) | set(range(39, 49)) | set(range(72, 81))
-LANTHANIDES_ACTINIDES = set(range(57, 72)) | set(range(89, 95))
+LANTHANIDES_ACTINIDES = set(range(57, 72)) | set(range(89, 104))
 
 
 def recipe(z):
@@ -117,6 +312,16 @@ def radial_density(z, sym, spin):
     if not mf.converged:  # retry stubborn open shells with level shifting
         mf.level_shift = 0.5
         mf.kernel(mf.make_rdm1())
+    if not mf.converged:  # second-order SCF (Newton-Raphson)
+        mf = mf.newton()
+        mf.max_cycle = 100
+        mf.kernel(mf.make_rdm1())
+    if (
+        not mf.converged
+    ):  # fractional-occupation Fermi smearing for near-degenerate f shells
+        mf = scf.addons.smearing_(mf, sigma=0.01, method="fermi")
+        mf.max_cycle = 200
+        mf.kernel(mf.make_rdm1())
     if not mf.converged:
         raise RuntimeError(f"Atomic SCF did not converge for {sym} ({label})")
     dm = mf.make_rdm1()
@@ -132,14 +337,20 @@ def radial_density(z, sym, spin):
         rho[i] = np.sum(ang[:, 3] * np.einsum("pi,ij,pj->p", ao, dm, ao))
     ao0 = mol.eval_gto("GTOval_sph", np.zeros((1, 3)))
     rho[0] = float(np.einsum("pi,ij,pj->p", ao0, dm, ao0)[0])
-    print(f"# {sym} Z={z} {label} spin={spin} E={mf.e_tot:.10f} converged",
-          file=sys.stderr)
+    print(
+        f"# {sym} Z={z} {label} spin={spin} E={mf.e_tot:.10f} converged",
+        file=sys.stderr,
+    )
     raw_dir = os.environ.get("FREE_ATOM_RAW_DIR")
     if raw_dir:
         os.makedirs(raw_dir, exist_ok=True)
         np.savez_compressed(
             os.path.join(raw_dir, f"{z:03d}_{sym}.npz"),
-            r=rs, rho=rho, method=label, spin=spin, energy=mf.e_tot,
+            r=rs,
+            rho=rho,
+            method=label,
+            spin=spin,
+            energy=mf.e_tot,
         )
     return rs, rho
 
@@ -178,7 +389,7 @@ def main(argv):
         if argv and not argv[0].isdigit():
             path, argv = argv[0], argv[1:]
         refit = np.load(path)
-    wanted = [int(a) for a in argv] or list(range(1, 95))
+    wanted = [int(a) for a in argv] or list(range(1, 104))
     for z in wanted:
         sym, spin = SYMBOLS[z - 1], SPINS[z - 1]
         if refit is not None:

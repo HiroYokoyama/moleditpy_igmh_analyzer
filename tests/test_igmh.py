@@ -273,7 +273,8 @@ def test_write_cube_format(tmp_path):
 
 
 def test_free_atom_densities_integrate_to_z():
-    for z in range(1, 55):
+    for z in range(1, 104):
+        assert z in promolecular._FREE_ATOM_TERMS, z
         assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-9), z
     assert promolecular._atom_params(0) == ()
 

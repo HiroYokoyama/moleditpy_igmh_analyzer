@@ -592,9 +592,7 @@ class IgmhDialog(QDialog):
         self.progress.setVisible(True)
         self.status.setText("Calculating IGMH grid...")
 
-        worker = _GridWorker(
-            self.wfn, fragments, spacing, margin, parent=self
-        )
+        worker = _GridWorker(self.wfn, fragments, spacing, margin, parent=self)
         worker.progressed.connect(self._on_progress)
         worker.finished_grid.connect(self._on_finished)
         worker.failed.connect(self._on_failed)
@@ -661,8 +659,7 @@ class IgmhDialog(QDialog):
             self.close_scatter()
             self.clear_overlay()
             self.status.setText(
-                "Fragments or grid settings changed during calculation; "
-                "recalculate."
+                "Fragments or grid settings changed during calculation; recalculate."
             )
             return
         self.grid = grid
