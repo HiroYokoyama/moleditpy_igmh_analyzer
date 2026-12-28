@@ -345,3 +345,41 @@ def test_grid_point_cap_and_wavefunction_validation():
         wfn.exponents[:] = orig
         wfn.core_exponents = np.zeros(0)
         wfn.core_coefficients = np.zeros(0)
+
+
+def test_numerical_regression_points_and_full_grid():
+    """Pinned point-wise and full-3D-grid IGMH regression values on water dimer."""
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    pts = np.array([[0.0, 0.0, 0.0], [0.5, 0.2, -0.1], [-1.0, 0.0, 0.0]], dtype=float)
+    _rho, dgi, dgia, dgt, sl2, _asum = igmh.evaluate_points(wfn, pts, groups)
+    assert np.allclose(
+        dgi, [0.0003752136, 0.0009151021, 0.0000178546], rtol=1e-6, atol=1e-9
+    )
+    assert np.allclose(
+        dgia, [0.0006399087, 0.0007889061, 0.0112110818], rtol=1e-6, atol=1e-9
+    )
+    assert np.allclose(
+        dgt, [0.0010151223, 0.0017040083, 0.0112289364], rtol=1e-6, atol=1e-9
+    )
+    assert np.allclose(
+        sl2, [-0.0232900136, -0.0325223269, -0.2906309155], rtol=1e-6, atol=1e-9
+    )
+
+    # Full 3D grid regression (spacing 0.35 bohr, margin 1.5 bohr)
+    grid = igmh.compute_grid(wfn, groups, spacing=0.35, margin=1.5)
+    assert grid is not None
+    assert grid.shape == (30, 16, 18)
+    dv = grid.spacing**3
+    assert float(grid.dg_inter.sum() * dv) == pytest.approx(0.08210239, rel=1e-6)
+    assert float(grid.dg_inter.max()) == pytest.approx(0.02400180, rel=1e-6)
+    assert float(grid.dg_intra.sum() * dv) == pytest.approx(1.63019975, rel=1e-6)
+    assert float(grid.dg_total.sum() * dv) == pytest.approx(1.71230214, rel=1e-6)
+    assert float(grid.sign_lambda2_rho.sum() * dv) == pytest.approx(
+        -16.75038270, rel=1e-6
+    )
+    assert np.allclose(
+        grid.atom_dg_percent,
+        [6.4213, 1.1246, 48.3797, 33.7800, 5.1373, 5.1572],
+        atol=1e-3,
+    )
