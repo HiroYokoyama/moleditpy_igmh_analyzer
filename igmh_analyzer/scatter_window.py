@@ -89,12 +89,24 @@ class ScatterWindow(QDialog):
         layout.addWidget(self.canvas, 1)
 
         for spin in (self.x_min, self.x_max, self.y_max):
+            spin.setKeyboardTracking(False)  # no half-typed numbers
             spin.valueChanged.connect(self._on_range_changed)
 
     def _on_range_changed(self):
         x0, x1 = self.x_min.value(), self.x_max.value()
-        if x0 >= x1:
-            return
+        if x0 >= x1:  # move the other end, so that the boxes show what is drawn
+            step = self.x_min.singleStep()
+            if self.sender() is self.x_max:
+                x0 = max(x1 - step, self.x_min.minimum())
+                x1 = max(x1, x0 + step)
+            else:
+                x1 = min(x0 + step, self.x_max.maximum())
+                x0 = min(x0, x1 - step)
+            for spin, value in ((self.x_min, x0), (self.x_max, x1)):
+                spin.blockSignals(True)
+                spin.setValue(value)
+                spin.blockSignals(False)
+            x0, x1 = self.x_min.value(), self.x_max.value()
         patch = {
             "scatter_x_min": x0,
             "scatter_x_max": x1,

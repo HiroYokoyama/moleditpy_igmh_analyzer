@@ -724,3 +724,51 @@ def test_export_reentrancy_during_file_dialog(context, qapp, tmp_path, monkeypat
     window._scatter.save_image()
     assert not scatter_img.exists()
     window.close()
+
+
+def test_project_keeps_grid_settings_that_were_not_calculated(context, qapp):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.35)
+    window.margin_spin.setValue(1.5)
+    state = context.save()
+    assert state["options"]["grid_spacing"] == 0.35
+    assert state["options"]["grid_margin"] == 1.5
+    window.spacing_spin.setValue(0.20)
+    window.margin_spin.setValue(3.0)
+    assert window.restore(state["wfn"], state["fragments"], state["options"])
+    assert window.spacing_spin.value() == 0.35
+    assert window.margin_spin.value() == 1.5
+    window.close()
+
+
+def test_scatter_range_boxes_always_show_the_drawn_range(qapp):
+    from igmh_analyzer import igmh
+    from igmh_analyzer.scatter_window import ScatterWindow
+    from igmh_analyzer.wavefunction import read_wfn
+
+    wfn = read_wfn(os.path.join(FOLDER, "water_dimer.wfn"))
+    grid = igmh.compute_grid(wfn, [[0, 1, 2], [3, 4, 5]], spacing=0.5, margin=1.0)
+    window = ScatterWindow(settings_mod.DEFAULTS)
+    window.set_data(grid, settings_mod.DEFAULTS)
+
+    def check():
+        shown = window.x_min.value(), window.x_max.value()
+        assert shown[0] < shown[1]
+        assert window.figure.axes[0].get_xlim() == pytest.approx(shown)
+        assert window.figure.axes[0].get_ylim()[1] == window.y_max.value()
+
+    window.x_min.setValue(0.08)
+    assert window.x_min.value() == 0.08
+    check()
+    window.y_max.setValue(0.05)
+    check()
+    window.x_max.setValue(-0.02)
+    assert window.x_max.value() == -0.02
+    check()
+    window.x_min.setValue(0.5)
+    check()
+    window.x_max.setValue(-0.5)
+    check()
+    window.close()

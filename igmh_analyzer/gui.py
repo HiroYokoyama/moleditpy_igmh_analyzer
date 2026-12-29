@@ -926,11 +926,17 @@ class IgmhDialog(QDialog):
     def state_for_project(self):
         if not self.isVisible() or not self.path or not self.is_shown():
             return {}
+        # self.settings only learns the grid when a calculation starts.
+        shown = {
+            **self.settings,
+            "grid_spacing": self.spacing_spin.value(),
+            "grid_margin": self.margin_spin.value(),
+        }
         return {
             "wfn": self.path,
             "fragments": self.frag_edit.text(),
             "options": {
-                k: self.settings[k]
+                k: shown[k]
                 for k in (
                     "grid_spacing",
                     "grid_margin",
