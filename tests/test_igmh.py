@@ -16,6 +16,14 @@ def load(name):
     return read_wfn(os.path.join(FOLDER, name))
 
 
+def test_capital_label_of_an_ecp_atom_from_gamess():
+    """GAMESS, BiH3, RHF/SBKJC: "BI" with charge 5 is bismuth, not boron."""
+    wfn = load("gamess_bih3_sbkjc.wfn")
+    assert wfn.symbols == ["Bi", "H", "H", "H"]
+    assert wfn.missing_cores() == [0]
+    assert promolecular.atomic_number(wfn.symbols[0], wfn.charges[0]) == 83
+
+
 def test_hirshfeld_weights_sum_to_one_and_match_finite_differences():
     wfn = load("water_dimer.wfn")
     o_coords = [c for s, c in zip(wfn.symbols, wfn.coords) if s == "O"]
