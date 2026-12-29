@@ -50,6 +50,9 @@ def test_auto_fragments_and_parser():
         igmh.parse_fragments("a; 4-6", 6)
     with pytest.raises(ValueError, match="Invalid atom"):
         igmh.parse_fragments("1-x; 4-6", 6)
+    for text in ("1_3; 4", "1-1_0; 12"):  # int() reads 1_3 as 13
+        with pytest.raises(ValueError, match="Invalid atom"):
+            igmh.parse_fragments(text, 20)
 
 
 def test_water_dimer_igmh_grid_and_isosurface():
@@ -321,6 +324,31 @@ def test_chunk_and_bool_index_validation():
             igmh.evaluate_points(wfn, np.zeros((1, 3)), groups, chunk=bad_chunk)
     with pytest.raises(ValueError, match="outside"):
         igmh.evaluate_points(wfn, np.zeros((1, 3)), [[True], [1]])
+
+
+def test_slightly_negative_natural_occupations_are_used_unchanged():
+    wfn = load("h2o_mp2.wfn")  # relaxed MP2 density
+    before = wfn.occupations.copy()
+    assert before.min() == pytest.approx(-0.0004511)
+    grid = igmh.compute_grid(wfn, [[0], [1, 2]], spacing=0.5, margin=2.0)
+    assert np.array_equal(wfn.occupations, before)
+    corner = grid.origin + grid.spacing * np.arange(3)
+    phi = wfn._orbitals(corner[None], 0)[0][0]
+    assert grid.rho[0, 1, 2] == pytest.approx(float(phi**2 @ before), rel=1e-12)
+    assert grid.atom_dg_percent.sum() == pytest.approx(100.0)
+
+    # Where the density itself is negative, no field may be left over.
+    wfn.occupations[:] = 0.0
+    wfn.occupations[-1] = -0.05
+    grid = igmh.compute_grid(wfn, [[0], [1, 2]], spacing=0.5, margin=2.0)
+    assert grid.rho.min() < 0.0
+    for name in ("dg_inter", "dg_intra", "dg_total", "sign_lambda2_rho"):
+        assert not getattr(grid, name).any()
+    assert not grid.atom_dg_inter.any()
+
+    wfn.occupations[-1] = -0.11
+    with pytest.raises(ValueError, match="negative orbital occupation"):
+        igmh.validate_wavefunction(wfn)
 
 
 def test_grid_point_cap_and_wavefunction_validation():

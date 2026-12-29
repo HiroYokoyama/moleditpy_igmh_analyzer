@@ -54,6 +54,11 @@ _MIN_RHO = 1e-12
 MAX_GRID_POINTS = 20_000_000
 
 
+#: Natural orbitals of relaxed MP2 or CC densities can have slightly negative
+#: occupations. They are part of the density, so they are used unchanged.
+_MIN_OCCUPATION = -0.1
+
+
 def validate_wavefunction(wfn):
     """Reject unphysical values in a loaded wavefunction.
 
@@ -73,7 +78,7 @@ def validate_wavefunction(wfn):
             raise WfnError(f"The {name} of the file are not finite numbers.")
     if (wfn.exponents <= 0).any():
         raise WfnError("The file has a Gaussian exponent that is not positive.")
-    if (wfn.occupations < 0).any():
+    if (wfn.occupations < _MIN_OCCUPATION).any():
         raise WfnError("The file has a negative orbital occupation.")
     if (wfn.core_exponents <= 0).any():
         raise WfnError("The file has a core-density exponent that is not positive.")
@@ -216,6 +221,8 @@ def parse_fragments(text, n_atoms):
             tok = token.strip()
             if not tok:
                 continue
+            if "_" in tok:  # int() would read 1_3 as 13
+                raise ValueError(f"Invalid atom index '{tok}'.")
             if "-" in tok:
                 pieces = tok.split("-")
                 if len(pieces) != 2:
