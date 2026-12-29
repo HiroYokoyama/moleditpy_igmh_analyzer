@@ -72,11 +72,19 @@ def build_molecule(wfn):
     mol = Chem.RWMol()
     table = Chem.GetPeriodicTable()
     for symbol in wfn.symbols:
-        try:
-            atomic_num = table.GetAtomicNumber(symbol)
-        except RuntimeError:
-            atomic_num = 0
-        mol.AddAtom(Chem.Atom(atomic_num))
+        if symbol in ("D", "T"):
+            atomic_num = 1
+        else:
+            try:
+                atomic_num = table.GetAtomicNumber(symbol)
+            except RuntimeError:
+                atomic_num = 0
+        atom = Chem.Atom(atomic_num)
+        if symbol == "D":
+            atom.SetIsotope(2)
+        elif symbol == "T":
+            atom.SetIsotope(3)
+        mol.AddAtom(atom)
     conf = Chem.Conformer(len(wfn.symbols))
     for i, pos in enumerate(wfn.coords * BOHR_TO_ANGSTROM):
         conf.SetAtomPosition(i, pos.tolist())
@@ -327,11 +335,10 @@ class IgmhDialog(QDialog):
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setToolTip(
-            "Atomic delta-g_inter split: fragments are weighted by their "
-            "share of the fragment-gradient magnitude, atoms within a "
-            "fragment by |grad_h| share (this plugin's allocation rule, "
-            "not Lu & Chen atom-pair indices). Contributions sum to the "
-            "integrated delta-g_inter."
+            "Atomic delta-g_inter contributions via symmetric inter-fragment "
+            "atom-pair weights (Lu & Chen 2022), normalized at each grid point "
+            "to sum to the integrated delta-g_inter (exact 50/50 split between "
+            "any two fragments)."
         )
         layout.addWidget(self.table, 1)
 
@@ -388,15 +395,16 @@ class IgmhDialog(QDialog):
             return
         sizes = ", ".join(f"F{i + 1}: {len(g)} atoms" for i, g in enumerate(groups))
         covered = sum(len(g) for g in groups)
-        note = ""
+        notes = []
         if len(groups) == 1:
-            note = " Single fragment: delta-g_inter is zero by definition."
-        elif covered < len(self.wfn.symbols):
-            note = (
-                f" {len(self.wfn.symbols) - covered} atom(s) in no fragment: "
+            notes.append("Single fragment: delta-g_inter is zero by definition.")
+        if covered < len(self.wfn.symbols):
+            notes.append(
+                f"{len(self.wfn.symbols) - covered} atom(s) in no fragment: "
                 "they contribute nothing and delta-g_intra is only the "
                 "remainder max(delta-g_total - delta-g_inter, 0)."
             )
+        note = (" " + " ".join(notes)) if notes else ""
         self.frag_summary.setText(f"{len(groups)} fragment(s) ({sizes}).{note}")
 
     def detect_fragments(self):
@@ -480,7 +488,7 @@ class IgmhDialog(QDialog):
             )
         self.file_label.setText(
             f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
-            f"{wfn.electrons:g} electrons)"
+            f"{wfn.all_electrons:g} electrons)"
             + (" [ECP: core density missing]" if missing else "")
         )
         self.file_label.setToolTip(path)
@@ -488,6 +496,7 @@ class IgmhDialog(QDialog):
             self.frag_edit.setText(fragments_text)
         else:
             self.detect_fragments()
+        self._update_fragment_summary()
         self.show_molecule(expected)
         self.status.setText(
             "Verify fragments and press Calculate IGMH Grid." + ecp_note
@@ -548,8 +557,12 @@ class IgmhDialog(QDialog):
             self.clear_overlay()
             self.close_scatter()
             self.wfn = None
+            self.path = ""
             self.grid = None
             self._molecule = None
+            self.file_label.setText("No file opened.")
+            self.file_label.setToolTip("")
+            self.frag_summary.setText("Open a file to auto-detect fragments.")
             self.table.setRowCount(0)
             self.calc_button.setEnabled(False)
             self.auto_frag_button.setEnabled(False)
@@ -777,6 +790,7 @@ class IgmhDialog(QDialog):
     def close_scatter(self):
         if self._scatter is not None:
             self._scatter.grid = None
+            self._scatter.figure.clear()
             self._scatter.close()
 
     def export_table_csv(self):
@@ -892,11 +906,23 @@ class IgmhDialog(QDialog):
                 for widget in widgets:
                     widget.blockSignals(False)
         expected = self.context.current_molecule
-        self.load_file(path, expected=expected, fragments_text=fragments)
+        if expected is None:
+            self.status.setText(
+                f"No project molecule is open; {os.path.basename(path)} was not restored."
+            )
+            return False
+        return self.load_file(path, expected=expected, fragments_text=fragments)
 
-    def closeEvent(self, event):
+    def _cleanup(self):
         self._stop_worker()
         self.close_scatter()
         self.timer.stop()
         self.clear_overlay()
+
+    def reject(self):
+        self._cleanup()
+        super().reject()
+
+    def closeEvent(self, event):
+        self._cleanup()
         super().closeEvent(event)

@@ -96,7 +96,9 @@ def sanitize(raw):
     return clean
 
 
-def load_settings(path=SETTINGS_FILE):
+def load_settings(path=None):
+    if path is None:
+        path = SETTINGS_FILE
     try:
         with open(path, encoding="utf-8") as handle:
             return sanitize(json.load(handle))
@@ -104,7 +106,9 @@ def load_settings(path=SETTINGS_FILE):
         return dict(DEFAULTS)
 
 
-def save_settings(values, path=SETTINGS_FILE):
+def save_settings(values, path=None):
+    if path is None:
+        path = SETTINGS_FILE
     try:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(sanitize(values), handle, indent=2)

@@ -81,20 +81,27 @@ def validate_wavefunction(wfn):
 
 _CHUNK = 2048
 _THREADS = min(4, max(1, os.cpu_count() or 1))
-#: Approximate covalent radii in bohr for automatic fragment splitting.
+#: Covalent radii in bohr for automatic fragment splitting (Cordero et al.,
+#: Dalton Trans. 2008, 2832-2838 for Z = 1..96; Pyykko & Atsumi,
+#: Chem. Eur. J. 2009, 15, 186-197 for Z = 97..118; converted via / BOHR_TO_ANGSTROM).
 _COVALENT_BOHR = {
-    1: 0.60,
-    6: 1.44,
-    7: 1.34,
-    8: 1.25,
-    9: 1.08,
-    14: 2.10,
-    15: 2.02,
-    16: 1.98,
-    17: 1.93,
-    35: 2.27,
-    53: 2.63,
-}
+    1: 0.59, 2: 0.53, 3: 2.42, 4: 1.81, 5: 1.59, 6: 1.44, 7: 1.34, 8: 1.25,
+    9: 1.08, 10: 1.10, 11: 3.14, 12: 2.66, 13: 2.29, 14: 2.10, 15: 2.02, 16: 1.98,
+    17: 1.93, 18: 2.00, 19: 3.84, 20: 3.33, 21: 3.21, 22: 3.02, 23: 2.89, 24: 2.63,
+    25: 2.83, 26: 2.68, 27: 2.61, 28: 2.34, 29: 2.49, 30: 2.31, 31: 2.31, 32: 2.27,
+    33: 2.25, 34: 2.27, 35: 2.27, 36: 2.19, 37: 4.16, 38: 3.69, 39: 3.59, 40: 3.31,
+    41: 3.10, 42: 2.91, 43: 2.78, 44: 2.76, 45: 2.68, 46: 2.63, 47: 2.74, 48: 2.72,
+    49: 2.68, 50: 2.63, 51: 2.63, 52: 2.61, 53: 2.63, 54: 2.65, 55: 4.61, 56: 4.06,
+    57: 3.91, 58: 3.86, 59: 3.84, 60: 3.80, 61: 3.76, 62: 3.74, 63: 3.74, 64: 3.70,
+    65: 3.67, 66: 3.63, 67: 3.63, 68: 3.57, 69: 3.59, 70: 3.53, 71: 3.53, 72: 3.31,
+    73: 3.21, 74: 3.06, 75: 2.85, 76: 2.72, 77: 2.66, 78: 2.57, 79: 2.57, 80: 2.49,
+    81: 2.74, 82: 2.76, 83: 2.80, 84: 2.65, 85: 2.83, 86: 2.83, 87: 4.91, 88: 4.18,
+    89: 4.06, 90: 3.89, 91: 3.78, 92: 3.70, 93: 3.59, 94: 3.53, 95: 3.40, 96: 3.19,
+    97: 3.18, 98: 3.18, 99: 3.12, 100: 3.16, 101: 3.27, 102: 3.33, 103: 3.04,
+    104: 2.97, 105: 2.82, 106: 2.70, 107: 2.66, 108: 2.53, 109: 2.44, 110: 2.42,
+    111: 2.29, 112: 2.31, 113: 2.57, 114: 2.70, 115: 3.06, 116: 3.31, 117: 3.12,
+    118: 2.97,
+}  # fmt: skip
 
 
 @dataclass
@@ -241,13 +248,16 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     *fragments* is a list of lists of 0-based atom indices.
     atom_inter_sum has shape (n_atoms,) and sums each atom's contribution to
     dg_inter over *points* (multiply by dV to get the integrated atomic contribution).
-    The atomic split is this plugin's own allocation rule, not the
-    atom-pair indices of Lu & Chen: each fragment is weighted by its share
-    of the fragment-gradient magnitude, and within a fragment atoms are
-    weighted by |grad_h_i| share, so contributions sum to the integrated
-    dg_inter.  Atoms in no fragment contribute zero, and with partial
-    fragment coverage dg_intra = max(dg_total - dg_inter, 0) is only a
-    remainder, not a within-fragment delta-g.
+    The atomic split uses the symmetric pairwise inter-fragment gradient
+    cancellation dg_pair(i, j) = |grad_h_i| + |grad_h_j| - |grad_h_i + grad_h_j|
+    (Lu & Chen 2022, Eq. 10) summed over all inter-fragment pairs (i in A,
+    j in B, A != B) and normalized at each active point to sum to dg_inter.
+    Any two-fragment system splits 50/50 between the two fragments, spectator
+    atoms/fragments whose gradients do not oppose other fragments contribute
+    zero, unassigned atoms contribute zero, and atomic contributions sum to
+    the integrated dg_inter.  With partial fragment coverage
+    dg_intra = max(dg_total - dg_inter, 0) is only a remainder, not a
+    within-fragment delta-g.
     Returns None if *cancelled* returns True during evaluation.
     """
     if (
@@ -316,24 +326,44 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
             frag_sum_norm = np.linalg.norm(frag_grads.sum(axis=1), axis=1)
             dg_inter = np.maximum(g_inter - frag_sum_norm, 0.0)
             dg_inter_valid = np.where(valid, dg_inter, 0.0)
-            # Atomic contribution to dg_inter: weight each atom by its share of
-            # the fragment gradient magnitude along the inter-fragment direction.
-            abs_atom_norm = np.linalg.norm(grad_h, axis=2)  # (M, n_atoms)
-            frag_mags = np.linalg.norm(frag_grads, axis=2)  # (M, n_frag)
-            total_fmag = frag_mags.sum(axis=1)
-            safe_fmag = np.where(total_fmag > 1e-30, total_fmag, 1.0)
-            for f_idx, grp in enumerate(fragments):
-                grp_share = abs_atom_norm[:, grp]
-                denom = grp_share.sum(axis=1, keepdims=True)
-                frac = np.where(
-                    denom > 1e-30, grp_share / np.where(denom > 1e-30, denom, 1.0), 0.0
-                )
-                f_weight = np.where(
-                    total_fmag > 1e-30, frag_mags[:, f_idx] / safe_fmag, 0.0
-                )
-                atom_sum[grp] += (
-                    dg_inter_valid[:, None] * f_weight[:, None] * frac
-                ).sum(axis=0)
+            # Atomic contribution to dg_inter via symmetric inter-fragment
+            # atom-pair weights dg_pair(i, j) = |g_i| + |g_j| - |g_i + g_j|
+            # (Lu & Chen 2022), normalized at each active point to dg_inter.
+            nz = np.flatnonzero(dg_inter_valid > 0.0)
+            if len(nz) > 0:
+                gh_nz = grad_h[nz]  # (K, n_atoms, 3)
+                an_nz = np.linalg.norm(gh_nz, axis=2)  # (K, n_atoms)
+                pair_w = np.zeros((len(nz), n_atoms), dtype=float)
+                for fi in range(len(fragments)):
+                    grp_i = fragments[fi]
+                    gi = gh_nz[:, grp_i, :]  # (K, ni, 3)
+                    ni = an_nz[:, grp_i]  # (K, ni)
+                    for fj in range(fi + 1, len(fragments)):
+                        grp_j = fragments[fj]
+                        gj = gh_nz[:, grp_j, :]  # (K, nj, 3)
+                        nj = an_nz[:, grp_j]  # (K, nj)
+                        if len(grp_i) <= len(grp_j):
+                            for a_pos, a_idx in enumerate(grp_i):
+                                g_a = gi[:, a_pos : a_pos + 1, :]
+                                n_a = ni[:, a_pos : a_pos + 1]
+                                dg_pair = np.maximum(
+                                    n_a + nj - np.linalg.norm(g_a + gj, axis=2), 0.0
+                                )
+                                pair_w[:, a_idx] += dg_pair.sum(axis=1)
+                                pair_w[:, grp_j] += dg_pair
+                        else:
+                            for b_pos, b_idx in enumerate(grp_j):
+                                g_b = gj[:, b_pos : b_pos + 1, :]
+                                n_b = nj[:, b_pos : b_pos + 1]
+                                dg_pair = np.maximum(
+                                    ni + n_b - np.linalg.norm(gi + g_b, axis=2), 0.0
+                                )
+                                pair_w[:, grp_i] += dg_pair
+                                pair_w[:, b_idx] += dg_pair.sum(axis=1)
+                pair_tot = pair_w.sum(axis=1)
+                safe_ptot = np.where(pair_tot > 1e-30, pair_tot, 1.0)
+                scale = np.where(pair_tot > 1e-30, dg_inter_valid[nz] / safe_ptot, 0.0)
+                atom_sum += (scale[:, None] * pair_w).sum(axis=0)
         else:
             dg_inter = np.zeros(len(rho), dtype=float)
             dg_inter_valid = dg_inter
@@ -487,7 +517,7 @@ def write_cube(path, wfn, grid, quantity="dg_inter"):
                 row = arr[ix, iy]
                 for start in range(0, nz, 6):
                     chunk = row[start : start + 6]
-                    handle.write("".join(f"{val:13.5E}" for val in chunk) + "\n")
+                    handle.write("".join(f"{float(val):14.5E}" for val in chunk) + "\n")
 
 
 def scatter_data(grid, quantity="dg_inter", x_range=(-0.05, 0.05), y_max=0.10):

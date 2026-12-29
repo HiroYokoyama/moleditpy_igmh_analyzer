@@ -354,13 +354,13 @@ def test_numerical_regression_points_and_full_grid():
     pts = np.array([[0.0, 0.0, 0.0], [0.5, 0.2, -0.1], [-1.0, 0.0, 0.0]], dtype=float)
     _rho, dgi, dgia, dgt, sl2, _asum = igmh.evaluate_points(wfn, pts, groups)
     assert np.allclose(
-        dgi, [0.0003752136, 0.0009151021, 0.0000178546], rtol=1e-6, atol=1e-9
+        dgi, [0.0003978976, 0.0008432761, 0.0000174270], rtol=1e-6, atol=1e-9
     )
     assert np.allclose(
-        dgia, [0.0006399087, 0.0007889061, 0.0112110818], rtol=1e-6, atol=1e-9
+        dgia, [0.0007205419, 0.0007381309, 0.0106525180], rtol=1e-6, atol=1e-9
     )
     assert np.allclose(
-        dgt, [0.0010151223, 0.0017040083, 0.0112289364], rtol=1e-6, atol=1e-9
+        dgt, [0.0011184395, 0.0015814070, 0.0106699450], rtol=1e-6, atol=1e-9
     )
     assert np.allclose(
         sl2, [-0.0232900136, -0.0325223269, -0.2906309155], rtol=1e-6, atol=1e-9
@@ -371,16 +371,16 @@ def test_numerical_regression_points_and_full_grid():
     assert grid is not None
     assert grid.shape == (30, 16, 18)
     dv = grid.spacing**3
-    assert float(grid.dg_inter.sum() * dv) == pytest.approx(0.08210239, rel=1e-6)
-    assert float(grid.dg_inter.max()) == pytest.approx(0.02400180, rel=1e-6)
-    assert float(grid.dg_intra.sum() * dv) == pytest.approx(1.63019975, rel=1e-6)
-    assert float(grid.dg_total.sum() * dv) == pytest.approx(1.71230214, rel=1e-6)
+    assert float(grid.dg_inter.sum() * dv) == pytest.approx(0.08218262, rel=1e-6)
+    assert float(grid.dg_inter.max()) == pytest.approx(0.02442770, rel=1e-6)
+    assert float(grid.dg_intra.sum() * dv) == pytest.approx(1.62032729, rel=1e-6)
+    assert float(grid.dg_total.sum() * dv) == pytest.approx(1.70250991, rel=1e-6)
     assert float(grid.sign_lambda2_rho.sum() * dv) == pytest.approx(
         -16.75038270, rel=1e-6
     )
     assert np.allclose(
         grid.atom_dg_percent,
-        [6.4213, 1.1246, 48.3797, 33.7800, 5.1373, 5.1572],
+        [12.3392, 2.4414, 35.2194, 34.5099, 7.7374, 7.7527],
         atol=1e-3,
     )
 
@@ -391,9 +391,9 @@ def test_numerical_regression_points_and_full_grid():
             0.45,
             [[0, 1, 2, 6, 7, 8], [3, 4, 5, 9, 10, 11]],
             (29, 26, 8),
-            4.08784054,
-            0.44630026,
-            8.27460247,
+            4.10018111,
+            0.46277067,
+            8.29331264,
             -10.47228639,
         ),
         (
@@ -401,9 +401,9 @@ def test_numerical_regression_points_and_full_grid():
             0.35,
             [[0], [1]],
             (10, 10, 19),
-            0.33058704,
-            0.20391684,
-            0.33058704,
+            0.33557926,
+            0.20226018,
+            0.33557926,
             -45.54712876,
         ),
     ]
@@ -427,3 +427,125 @@ def test_numerical_regression_points_and_full_grid():
         assert float(g.sign_lambda2_rho.sum() * dv_g) == pytest.approx(
             exp_sl2, rel=1e-6
         ), fname
+
+
+def test_all_103_free_atoms_positive_cusp_monotone_and_bounded_tails():
+    r_grid = np.concatenate([[0.0], np.geomspace(1e-7, 20.0, 2000)])
+    for z in range(1, 104):
+        terms = promolecular._FREE_ATOM_TERMS[z]
+        assert max(zt for _, _, zt in terms) <= 1.5 + 1e-12, z
+        val = np.zeros_like(r_grid)
+        dval = np.zeros_like(r_grid)
+        for power, coeff, zeta in terms:
+            e = coeff * np.exp(-r_grid / zeta)
+            if power == 0:
+                val += e
+                dval -= e / zeta
+            else:
+                val += e * r_grid**2
+                dval += e * (2.0 * r_grid - r_grid**2 / zeta)
+        assert val[0] > 0.0, f"Z={z} has non-positive nuclear density {val[0]}"
+        assert np.all(dval[1:] <= 0.0), (
+            f"Z={z} has positive radial derivative {dval[1:].max()}"
+        )
+
+    npz_path = os.path.join(
+        os.path.dirname(__file__), "..", "scripts", "free_atom_radial_densities.npz"
+    )
+    if os.path.isfile(npz_path):
+        raw = np.load(npz_path)
+        rs = raw["r"]
+        idx12 = int(np.argmin(np.abs(rs - 12.0)))
+        r12 = float(rs[idx12])
+        for z in (12, 29, 41, 46, 75):
+            fit_val = sum(
+                c * (1.0 if p == 0 else r12**2) * np.exp(-r12 / zt)
+                for p, c, zt in promolecular._FREE_ATOM_TERMS[z]
+            )
+            ratio = fit_val / float(raw[f"rho_Z{z}"][idx12])
+            assert 0.5 <= ratio <= 2.0, (z, ratio)
+
+
+def test_hi_lanl2dz_no_nuclear_dg_explosion():
+    pytest.importorskip("pyvista")
+    wfn = load("gaussian_hi_lanl2dz.wfx")
+    grid = igmh.compute_grid(wfn, [[0], [1]], spacing=0.16, margin=1.6)
+    assert grid is not None
+    assert grid.dg_inter.max() < 1.0
+    assert grid.dg_inter.max() == pytest.approx(0.21738, rel=1e-3)
+    assert np.allclose(grid.atom_dg_percent, [50.0, 50.0], atol=1e-9)
+
+    mesh = igmh.isosurface_mesh(grid, "dg_inter", isovalue=0.005, smooth=False)
+    assert mesh is not None and mesh.n_points > 0
+    i_idx = next(i for i, s in enumerate(wfn.symbols) if s == "I")
+    i_pos_ang = wfn.coords[i_idx] * igmh.BOHR_TO_ANGSTROM
+    dists_bohr = np.linalg.norm(mesh.points - i_pos_ang, axis=1) / igmh.BOHR_TO_ANGSTROM
+    assert int(np.sum(dists_bohr < 0.25)) == 0
+
+
+def test_atomic_dg_inter_two_fragment_symmetry_and_spectator_zero():
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    grid = igmh.compute_grid(wfn, groups, spacing=0.45, margin=1.2)
+    assert grid is not None
+    f1_pct = float(grid.atom_dg_percent[groups[0]].sum())
+    f2_pct = float(grid.atom_dg_percent[groups[1]].sum())
+    assert f1_pct == pytest.approx(50.0, abs=1e-10)
+    assert f2_pct == pytest.approx(50.0, abs=1e-10)
+
+    # Spectator fragment with negligible gradient at a point between two
+    # interacting fragments gets ~0 contribution while A & B split 50/50.
+    class ThreeAtomWfn:
+        symbols = ("H", "H", "O")
+        charges = np.array([1.0, 1.0, 8.0])
+        coords = np.array([[-1.5, 0.0, 0.0], [1.5, 0.0, 0.0], [50.0, 0.0, 0.0]])
+
+        def derivatives(self, pts):
+            n = len(pts)
+            rho = np.full(n, 0.1)
+            grad = np.zeros((n, 3))
+            hess = np.zeros((n, 3, 3))
+            return rho, grad, hess, np.zeros(n)
+
+    _rho, dgi, _dgia, _dgt, _sl2, asum = igmh.evaluate_points(
+        ThreeAtomWfn(), np.array([[0.0, 0.0, 0.0]]), [[0], [1], [2]]
+    )
+    assert dgi[0] > 0.0
+    assert asum[2] == pytest.approx(0.0, abs=1e-15)
+    assert asum[0] == pytest.approx(asum[1], rel=1e-12)
+    assert asum.sum() == pytest.approx(dgi.sum(), rel=1e-12)
+
+
+def test_auto_fragments_heavy_metal_bonds():
+    class CeClWfn:
+        symbols = ("Ce", "Cl", "Ce", "Cl")
+        charges = np.array([58.0, 17.0, 58.0, 17.0])
+        # Two Ce-Cl pairs at 5.1 bohr (2.70 A), separated by 12 bohr
+        coords = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [5.1, 0.0, 0.0],
+                [0.0, 12.0, 0.0],
+                [5.1, 12.0, 0.0],
+            ]
+        )
+
+    assert igmh.auto_fragments(CeClWfn()) == [[0, 1], [2, 3]]
+
+
+def test_write_cube_negative_three_digit_exponent_separation(tmp_path):
+    wfn = load("gaussian_hi_lanl2dz.wfx")
+    grid = igmh.compute_grid(wfn, [[0], [1]], spacing=0.80, margin=0.8)
+    assert grid is not None
+    grid.sign_lambda2_rho.fill(-1.0e-120)
+    cube_path = tmp_path / "tiny_neg.cube"
+    igmh.write_cube(str(cube_path), wfn, grid, quantity="sign_lambda2_rho")
+    lines = cube_path.read_text(encoding="utf-8").splitlines()
+    data_lines = lines[6 + len(wfn.symbols) :]
+    values = []
+    for dl in data_lines:
+        toks = dl.split()
+        assert 1 <= len(toks) <= 6
+        values.extend(float(t) for t in toks)
+    assert len(values) == grid.n_points
+    assert np.allclose(values, -1.0e-120, rtol=1e-5, atol=0.0)

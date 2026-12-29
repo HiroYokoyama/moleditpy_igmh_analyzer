@@ -28,8 +28,12 @@ density below is calculated from scratch with PySCF:
 
 Each radial density is fitted by non-negative least squares to
 rho(r) = sum_k c_k r**p_k exp(-r/zeta_k), p_k in {0, 2}, with
-relative-error weighting over 0.05 < r < 8 bohr, and renormalized
-so each element integrates to exactly Z electrons.
+relative-error weighting across the full 0 <= r <= 14.1 bohr grid
+(including the r = 0 nuclear cusp, emphasized valence accuracy over
+1.0 <= r <= 6.5 bohr, and tail control beyond 8 bohr; p = 2 shell
+terms are restricted to zeta >= 0.05 bohr so every element has
+rho(0) > 0 and drho/dr <= 0 everywhere), and renormalized so each
+element integrates to exactly Z electrons.
 
 Requires PySCF and SciPy (development only; neither is a runtime
 dependency of the plugin).  PySCF is Apache-2.0 licensed:
@@ -271,7 +275,10 @@ SPINS = [
     0,
     1,
 ]
-ZETAS = np.geomspace(0.015, 3.0, 28)
+#: Decay lengths (bohr) for p=0 cusp terms (down to Z=103 1s core) and
+#: p=2 shell terms (zeta >= 0.05 bohr to keep drho/dr <= 0 near the nucleus).
+ZETAS_P0 = np.geomspace(0.002, 1.5, 48)
+ZETAS_P2 = np.geomspace(0.05, 1.2, 30)
 TRANSITION_METALS = set(range(21, 31)) | set(range(39, 49)) | set(range(72, 81))
 LANTHANIDES_ACTINIDES = set(range(57, 72)) | set(range(89, 104))
 
@@ -358,18 +365,23 @@ def radial_density(z, sym, spin):
 def fit_terms(z, rs, rho):
     design = np.hstack(
         [
-            np.exp(-rs[:, None] / ZETAS[None, :]),
-            (rs**2)[:, None] * np.exp(-rs[:, None] / ZETAS[None, :]),
+            np.exp(-rs[:, None] / ZETAS_P0[None, :]),
+            (rs**2)[:, None] * np.exp(-rs[:, None] / ZETAS_P2[None, :]),
         ]
     )
-    weight = np.where((rs > 0.05) & (rs < 8), 1.0 / (rho + 1e-5), 0.0)
-    coef, _ = nnls(design * weight[:, None], rho * weight, maxiter=10000)
+    base = 1.0 / (rho + 1e-6)
+    mult = np.where((rs >= 1.0) & (rs <= 6.5), 4.0, 1.0)
+    weight = np.where(rs > 8.0, 0.5 / (rho + 1e-8), base * mult)
+    coef, _ = nnls(design * weight[:, None], rho * weight, maxiter=20000)
+    n0 = len(ZETAS_P0)
     terms = []
     for i, c in enumerate(coef):
         if c <= 0:
             continue
-        power = 0 if i < len(ZETAS) else 2
-        terms.append((power, c, ZETAS[i % len(ZETAS)]))
+        if i < n0:
+            terms.append((0, float(c), float(ZETAS_P0[i])))
+        else:
+            terms.append((2, float(c), float(ZETAS_P2[i - n0])))
     integral = sum(
         4.0 * np.pi * c * (2.0 * zeta**3 if p == 0 else 24.0 * zeta**5)
         for p, c, zeta in terms
@@ -399,7 +411,7 @@ def main(argv):
         terms = fit_terms(z, rs, rho)
         print(f"    {z}: (  # {sym}")
         for power, c, zeta in terms:
-            print(f"        ({power}, {c:.10g}, {zeta:.10g}),")
+            print(f"        ({power}, {c:.11g}, {zeta:.11g}),")
         print("    ),")
 
 
