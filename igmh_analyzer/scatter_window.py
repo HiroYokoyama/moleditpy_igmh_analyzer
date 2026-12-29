@@ -163,7 +163,8 @@ class ScatterWindow(QDialog):
         self.canvas.draw_idle()
 
     def save_image(self):
-        if self.grid is None:
+        grid = self.grid
+        if grid is None:
             return
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -171,7 +172,7 @@ class ScatterWindow(QDialog):
             "igmh_scatter.png",
             "PNG Image (*.png);;PDF Document (*.pdf);;SVG Image (*.svg)",
         )
-        if not path:
+        if not path or self.grid is not grid:
             return
         try:
             self.figure.savefig(path, dpi=self.options["scatter_dpi"])
@@ -179,7 +180,8 @@ class ScatterWindow(QDialog):
             QMessageBox.critical(self, "IGMH Analyzer", f"Could not save image:\n{exc}")
 
     def export_csv(self):
-        if self.grid is None:
+        grid = self.grid
+        if grid is None:
             return
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -187,11 +189,11 @@ class ScatterWindow(QDialog):
             "igmh_scatter.csv",
             "CSV Files (*.csv);;All Files (*)",
         )
-        if not path:
+        if not path or self.grid is not grid:
             return
         qty = self.options["quantity"]
         x, y = igmh.scatter_data(
-            self.grid,
+            grid,
             qty,
             (self.options["scatter_x_min"], self.options["scatter_x_max"]),
             self.options["scatter_y_max"],
