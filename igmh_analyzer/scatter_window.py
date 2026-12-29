@@ -5,13 +5,8 @@ from __future__ import annotations
 import csv
 import os
 
-from matplotlib.backends.backend_qtagg import (
-    FigureCanvasQTAgg as FigureCanvas,
-)
-from matplotlib.backends.backend_qtagg import (
-    NavigationToolbar2QT as NavigationToolbar,
-)
-from matplotlib.figure import Figure
+# Import PySide6 before matplotlib's Qt backend so qt_compat binds to PySide6
+# rather than PyQt6 when both bindings are installed.
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDialog,
@@ -23,6 +18,15 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
 )
+
+# isort: split
+from matplotlib.backends.backend_qtagg import (
+    FigureCanvasQTAgg as FigureCanvas,
+)
+from matplotlib.backends.backend_qtagg import (
+    NavigationToolbar2QT as NavigationToolbar,
+)
+from matplotlib.figure import Figure
 
 from . import PLUGIN_VERSION, igmh, settings
 

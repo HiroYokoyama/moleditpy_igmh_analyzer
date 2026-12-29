@@ -11,11 +11,18 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 pytest.importorskip("rdkit")
 pv = pytest.importorskip("pyvista")
 
+import numpy as np
 from rdkit import Chem
 
 import igmh_analyzer as plugin
+from igmh_analyzer import settings as settings_mod
 
 FOLDER = os.path.join(os.path.dirname(__file__), "sample_outputs")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_mod, "SETTINGS_FILE", str(tmp_path / "settings.json"))
 
 
 @pytest.fixture(scope="session")
@@ -417,3 +424,151 @@ def test_partial_fragment_note_and_worker_memory_error(context, qapp, monkeypatc
     worker.run()
     assert messages and "Out of memory" in messages[0]
     window.close()
+
+
+def test_dialog_escape_reject_clears_overlay_and_stops_timer(context, qapp):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert "igmh_surface" in context.plotter.actors
+    assert window.timer.isActive()
+
+    window.open_scatter()
+    assert window._scatter is not None and len(window._scatter.figure.axes) > 0
+
+    window.reject()
+    assert not window.isVisible()
+    assert not window.timer.isActive()
+    assert "igmh_surface" not in context.plotter.actors
+    assert window._scatter.grid is None
+    assert len(window._scatter.figure.axes) == 0
+
+    # Also verify close() hides the dialog cleanly
+    window.show()
+    assert window.isVisible()
+    window.close()
+    assert not window.isVisible()
+
+
+def test_open_window_recovers_after_cpp_deleted(context, qapp):
+    class DeletedWindow:
+        def isVisible(self):
+            raise RuntimeError("Internal C++ object already deleted.")
+
+    context.windows[plugin.WINDOW_ID] = DeletedWindow()
+    window = plugin._open_window(context)
+    assert window is not None
+    assert window.isVisible()
+    window.close()
+
+    # Also handle RuntimeError raised by discard(old) when old is hidden
+    class BrokenHiddenWindow:
+        def isVisible(self):
+            return False
+
+        def _stop_worker(self):
+            raise RuntimeError("Internal C++ object already deleted.")
+
+    context.windows[plugin.WINDOW_ID] = BrokenHiddenWindow()
+    window2 = plugin._open_window(context)
+    assert window2 is not None and window2.isVisible()
+    window2.close()
+
+
+def test_stale_frag_summary_edf_electrons_and_single_frag_partial_warning(
+    context, qapp
+):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+
+    # Single fragment with partial coverage must warn about BOTH
+    window.frag_edit.setText("1-2")
+    summary = window.frag_summary.text()
+    assert "Single fragment" in summary
+    assert "4 atom(s) in no fragment" in summary
+
+    # Load 2-atom HI (auto-detects identical text '1-2'): summary MUST refresh
+    # and file_label must display all_electrons (54, including EDF cores)
+    assert window.load_file(os.path.join(FOLDER, "gaussian_hi_lanl2dz.wfx"))
+    assert window.frag_edit.text() == "1-2"
+    assert "in no fragment" not in window.frag_summary.text()
+    assert "54 electrons" in window.file_label.text()
+    window.close()
+
+
+def test_follow_host_clears_path_and_file_label(context, qapp):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    assert window.path.endswith("water_dimer.wfn")
+    assert "water_dimer.wfn" in window.file_label.text()
+
+    context.current_molecule = Chem.MolFromSmiles("C")
+    window.follow_host()
+    assert window.path == ""
+    assert window.file_label.text() == "No file opened."
+    assert window.file_label.toolTip() == ""
+    assert "Open a file" in window.frag_summary.text()
+    window.close()
+
+
+def test_build_molecule_deuterium_and_tritium():
+    from igmh_analyzer import gui as gui_mod
+
+    class IsotopesWfn:
+        symbols = ("O", "D", "T")
+        coords = np.array([[0.0, 0.0, 0.0], [1.8, 0.0, 0.0], [-0.4, 1.7, 0.0]])
+
+    mol = gui_mod.build_molecule(IsotopesWfn())
+    assert [a.GetAtomicNum() for a in mol.GetAtoms()] == [8, 1, 1]
+    assert [a.GetIsotope() for a in mol.GetAtoms()] == [0, 2, 3]
+
+
+def test_restore_with_no_project_molecule_does_not_clear_host(
+    context, qapp, monkeypatch
+):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert context.current_molecule is None
+
+    prep_spy = MagicMock(return_value=True)
+    monkeypatch.setattr(window, "_prepare_host_for_new_file", prep_spy)
+    ok = window.restore(
+        os.path.join(FOLDER, "water_dimer.wfn"),
+        fragments="1-3; 4-6",
+    )
+    assert ok is False
+    assert prep_spy.call_count == 0
+    assert window.wfn is None
+    assert "No project molecule" in window.status.text()
+    window.close()
+
+
+def test_state_for_project_empty_when_closed_and_clear_overlay_tolerates_runtime_error(
+    context, qapp
+):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    assert window.isVisible()
+    assert context.save().get("wfn", "").endswith("water_dimer.wfn")
+
+    window.close()
+    assert not window.isVisible()
+    assert context.save() == {}
+
+    class TornDownPlotter:
+        def remove_actor(self, *_args, **_kwargs):
+            raise RuntimeError("Plotter already torn down.")
+
+        def render(self):
+            raise RuntimeError("Plotter already torn down.")
+
+    context.plotter = TornDownPlotter()
+    window.clear_overlay()

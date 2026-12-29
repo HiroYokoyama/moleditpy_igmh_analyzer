@@ -5,7 +5,7 @@ import ntpath
 import os
 
 PLUGIN_NAME = "IGMH Analyzer"
-PLUGIN_VERSION = "0.1.3"
+PLUGIN_VERSION = "0.1.4"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Independent Gradient Model based on Hirshfeld partition (IGMH) analysis of "
@@ -43,11 +43,19 @@ def _open_window(context, auto_load=False):
     from .gui import IgmhDialog, discard
 
     window = context.get_window(WINDOW_ID)
-    if window is None or not window.isVisible():
+    try:
+        visible = window is not None and window.isVisible()
+    except RuntimeError:
+        window = None
+        visible = False
+    if not visible:
         old, window = window, IgmhDialog(context, context.get_main_window())
         context.register_window(WINDOW_ID, window)
         if old is not None:
-            discard(old)
+            try:
+                discard(old)
+            except RuntimeError:
+                pass
     window.show()
     window.raise_()
     window.activateWindow()
@@ -98,6 +106,8 @@ def initialize(context):
         )
 
     def reopen(path, fragments, options):
+        if context.current_molecule is None:
+            return
         found = _find_file(path, context.get_current_file())
         if found is None:
             context.show_status_message(
