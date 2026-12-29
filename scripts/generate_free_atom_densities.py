@@ -22,7 +22,8 @@ density below is calculated from scratch with PySCF:
 - scalar relativistic effects for Z > 18: spin-free exact
   two-component one-electron (SFX2C-1e) Hamiltonian, PySCF's
   counterpart of the manual's DKH2 treatment;
-- open shells: unrestricted formalism at the ground-state spin,
+- open shells: unrestricted formalism at the ground-state spin (and, for
+  the atoms in GROUND_STATES, with the occupations of the ground state),
   density spherically averaged afterwards (302-point Lebedev
   angular quadrature).
 
@@ -275,6 +276,31 @@ SPINS = [
     0,
     1,
 ]
+#: (d, f) electrons, beside s^2, of ground states that an SCF without control of
+#: the occupations misses: with the same 2S it ends in an excited state, d^(k+1)
+#: s^1 or, for Y, a mixture with s^2 p^1. These atoms are calculated in SO(3)
+#: symmetry with fixed occupations.
+GROUND_STATES = {
+    25: (5, 0),
+    26: (6, 0),
+    27: (7, 0),
+    28: (8, 0),
+    39: (1, 0),
+    43: (5, 0),
+    75: (5, 0),
+    76: (6, 0),
+    77: (7, 0),
+    93: (1, 4),
+}
+#: Real d orbitals for n electrons of one spin. d^2 (e_g) and d^3 (t_2g) are pure
+#: F terms this way.
+D_ORBITALS = {
+    0: (),
+    1: ("d+0",),
+    2: ("d+0", "d+2"),
+    3: ("d-2", "d-1", "d+1"),
+    5: ("d-2", "d-1", "d+0", "d+1", "d+2"),
+}
 #: Decay lengths (bohr) for p=0 cusp terms (down to Z=103 1s core) and
 #: p=2 shell terms (zeta >= 0.05 bohr to keep drho/dr <= 0 near the nucleus).
 ZETAS_P0 = np.geomspace(0.002, 1.5, 48)
@@ -296,13 +322,60 @@ def recipe(z):
     return "UB3LYP/ANO-RCC+SFX2C-1e", "ano-rcc", "b3lyp", True
 
 
+def ground_state_occupations(z):
+    """{irrep: (alpha, beta)} of the ground state of an atom in GROUND_STATES."""
+    # doubly occupied s, p, d, f shells below the valence s shell
+    if z < 37:
+        s, p, d, f = 3, 2, 0, 0
+    elif z < 55:
+        s, p, d, f = 4, 3, 1, 0
+    elif z < 87:
+        s, p, d, f = 5, 4, 2, 1
+    else:
+        s, p, d, f = 6, 5, 3, 1
+    n_d, n_f = GROUND_STATES[z]
+    alpha = D_ORBITALS[min(n_d, 5)]
+    beta = D_ORBITALS[max(n_d - 5, 0)]
+    occupations = {"s+0": (s + 1, s + 1)}
+    occupations.update({f"p{m:+d}": (p, p) for m in range(-1, 2)})
+    for m in range(-2, 3):
+        name = f"d{m:+d}"
+        occupations[name] = (d + (name in alpha), d + (name in beta))
+    occupations.update({f"f{m:+d}": (f + (m < n_f - 3), f) for m in range(-3, 4)})
+    return {name: pair for name, pair in occupations.items() if sum(pair)}
+
+
+def check_populations(z, mol, dm):
+    """Refuse a density that does not have the s, p, d, f electrons of GROUND_STATES."""
+    wanted = dict.fromkeys("spdf", 0)
+    for name, pair in ground_state_occupations(z).items():
+        wanted[name[0]] += sum(pair)
+    population = np.einsum("ij,ji->i", dm, mol.intor("int1e_ovlp"))
+    found = dict.fromkeys("spdf", 0.0)
+    first = 0
+    for shell in range(mol.nbas):
+        angular = mol.bas_angular(shell)
+        last = first + mol.bas_nctr(shell) * (2 * angular + 1)
+        if angular < 4:
+            found["spdf"[angular]] += float(population[first:last].sum())
+        first = last
+    if any(abs(found[k] - wanted[k]) > 0.05 for k in wanted):
+        raise RuntimeError(f"Z={z}: s, p, d, f electrons {found}, expected {wanted}")
+
+
 def radial_density(z, sym, spin):
     from pyscf import dft, gto, scf
     from pyscf.dft.LebedevGrid import MakeAngularGrid_302
     from pyscf.x2c.sfx2c1e import sfx2c1e
 
     label, basis, xc, relativistic = recipe(z)
-    mol = gto.M(atom=f"{sym} 0 0 0", basis=basis, spin=spin, verbose=0)
+    mol = gto.M(
+        atom=f"{sym} 0 0 0",
+        basis=basis,
+        spin=spin,
+        verbose=0,
+        symmetry="SO3" if z in GROUND_STATES else False,
+    )
     if xc == "rohf":
         mf = scf.ROHF(mol)
     elif xc:
@@ -313,6 +386,8 @@ def radial_density(z, sym, spin):
         mf = scf.UHF(mol)
     if relativistic:
         mf = sfx2c1e(mf)
+    if z in GROUND_STATES:
+        mf.irrep_nelec = ground_state_occupations(z)
     mf.max_cycle = 300
     mf.conv_tol = 1e-8
     mf.kernel()
@@ -334,6 +409,8 @@ def radial_density(z, sym, spin):
     dm = mf.make_rdm1()
     if isinstance(dm, np.ndarray) and dm.ndim == 3:
         dm = dm[0] + dm[1]
+    if z in GROUND_STATES:
+        check_populations(z, mol, np.asarray(dm))
     rs = np.concatenate([[0.0], np.logspace(-2.5, 1.15, 260)])
     ang = MakeAngularGrid_302()  # xyz + weights summing to 1 (angular average)
     rho = np.empty_like(rs)

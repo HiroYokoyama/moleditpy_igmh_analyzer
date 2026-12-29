@@ -495,6 +495,89 @@ def test_all_103_free_atoms_positive_cusp_monotone_and_bounded_tails():
             assert 0.5 <= ratio <= 2.0, (z, ratio)
 
 
+def test_transition_metal_densities_are_those_of_the_ground_states():
+    # Electrons beyond 4 bohr of d^k s^2 (Np: f^4 d^1 s^2) atoms, from SCF
+    # calculations with these occupations. An excited d^(k+1) s^1 state has
+    # about 30 % fewer, the s^2 p^1 state of Y 27 % more.
+    outer = {
+        25: 0.5279,
+        26: 0.4637,
+        27: 0.4118,
+        28: 0.3674,
+        39: 1.0793,
+        43: 0.6739,
+        75: 0.5926,
+        76: 0.5122,
+        77: 0.4447,
+        93: 1.2482,
+    }
+    raw = np.load(
+        os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "scripts",
+            "free_atom_radial_densities.npz",
+        )
+    )
+    r = raw["r"]
+    fine = np.linspace(4.0, 40.0, 7201)
+    for z, expected in outer.items():
+        terms = promolecular._FREE_ATOM_TERMS[z]
+
+        def fitted(x, terms=terms):
+            return sum(c * x**p * np.exp(-x / zeta) for p, c, zeta in terms)
+
+        assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-8)
+        assert fitted(np.array([0.0]))[0] > 0
+        assert (np.diff(fitted(np.geomspace(1e-7, 30.0, 5000))) < 0).all()
+        shell = 4 * np.pi * fine**2 * fitted(fine)
+        count = float(((shell[1:] + shell[:-1]) / 2 * np.diff(fine)).sum())
+        assert count == pytest.approx(expected, rel=0.04), z
+        used = (r > 1) & (r < 8)
+        limit = 0.15 if z == 39 else 0.06
+        error = np.abs(fitted(r[used]) / raw[f"rho_Z{z}"][used] - 1)
+        assert error.max() < limit, z
+
+
+def test_generator_fixes_the_occupations_of_the_ground_states():
+    pytest.importorskip("scipy")
+    import importlib.util
+
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "scripts", "generate_free_atom_densities.py"
+    )
+    spec = importlib.util.spec_from_file_location("free_atom_generator", path)
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    assert set(generator.GROUND_STATES) == {25, 26, 27, 28, 39, 43, 75, 76, 77, 93}
+    for z in generator.GROUND_STATES:
+        occupations = generator.ground_state_occupations(z)
+        assert sum(a + b for a, b in occupations.values()) == z
+        spin = sum(a - b for a, b in occupations.values())
+        assert spin == generator.SPINS[z - 1]
+
+    class Iron:
+        """One basis function for each electron pair, s, p and d shells apart."""
+
+        nbas = 3
+
+        def bas_angular(self, shell):
+            return shell
+
+        def bas_nctr(self, _shell):
+            return 1
+
+        def intor(self, _name):
+            return np.eye(9)
+
+    def density(s, p, d):
+        return np.diag([s] + [p / 3] * 3 + [d / 5] * 5)
+
+    generator.check_populations(26, Iron(), density(8, 12, 6))
+    with pytest.raises(RuntimeError, match="expected"):
+        generator.check_populations(26, Iron(), density(7, 12, 7))
+
+
 def test_hi_lanl2dz_no_nuclear_dg_explosion():
     pytest.importorskip("pyvista")
     wfn = load("gaussian_hi_lanl2dz.wfx")
