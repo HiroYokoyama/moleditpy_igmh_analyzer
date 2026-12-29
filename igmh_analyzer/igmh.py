@@ -33,6 +33,7 @@ Reference:
 
 from __future__ import annotations
 
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -136,24 +137,30 @@ class IgmhGrid:
 
 
 def auto_fragments(wfn):
-    """Split *wfn* into connected components using covalent radii (0-based indices)."""
+    """Split *wfn* into connected components using covalent radii (0-based indices).
+
+    Ghost/dummy centers (atomic number 0) are non-bonding and omitted from
+    detected fragments so mid-bond basis functions cannot bridge monomers.
+    """
     n = len(wfn.symbols)
     if n == 0:
         return []
+    atomic_nums = [atomic_number(s, c) for s, c in zip(wfn.symbols, wfn.charges)]
     radii = np.array(
-        [
-            _COVALENT_BOHR.get(atomic_number(s, c), 1.6)
-            for s, c in zip(wfn.symbols, wfn.charges)
-        ]
+        [0.0 if z == 0 else _COVALENT_BOHR.get(z, 1.6) for z in atomic_nums]
     )
     adj = [[] for _ in range(n)]
     for i in range(n):
+        if atomic_nums[i] == 0:
+            continue
         for j in range(i + 1, n):
+            if atomic_nums[j] == 0:
+                continue
             dist = float(np.linalg.norm(wfn.coords[i] - wfn.coords[j]))
             if dist <= 1.3 * (radii[i] + radii[j]):
                 adj[i].append(j)
                 adj[j].append(i)
-    seen = [False] * n
+    seen = [z == 0 for z in atomic_nums]
     groups = []
     for start in range(n):
         if seen[start]:
@@ -248,16 +255,18 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     *fragments* is a list of lists of 0-based atom indices.
     atom_inter_sum has shape (n_atoms,) and sums each atom's contribution to
     dg_inter over *points* (multiply by dV to get the integrated atomic contribution).
-    The atomic split uses the symmetric pairwise inter-fragment gradient
-    cancellation dg_pair(i, j) = |grad_h_i| + |grad_h_j| - |grad_h_i + grad_h_j|
-    (Lu & Chen 2022, Eq. 10) summed over all inter-fragment pairs (i in A,
-    j in B, A != B) and normalized at each active point to sum to dg_inter.
-    Any two-fragment system splits 50/50 between the two fragments, spectator
-    atoms/fragments whose gradients do not oppose other fragments contribute
-    zero, unassigned atoms contribute zero, and atomic contributions sum to
-    the integrated dg_inter.  With partial fragment coverage
-    dg_intra = max(dg_total - dg_inter, 0) is only a remainder, not a
-    within-fragment delta-g.
+    The atomic split first partitions dg_inter across fragment pairs (A, B)
+    in proportion to fragment-level net gradient cancellation
+    dg_frag(A, B) = |grad_A| + |grad_B| - |grad_A + grad_B|, then distributes
+    each pair's share 50/50 across atoms of A and B using the symmetric
+    atom-pair weights dg_pair(i, j) = |grad_h_i| + |grad_h_j| - |grad_h_i + grad_h_j|
+    (Lu & Chen 2022, Eq. 10).  For any two-fragment system this reduces
+    identically to the pairwise Eq. 10 formula with an exact 50/50 split; in
+    3+ fragment systems any spectator fragment with zero or non-opposing net
+    gradient contributes strictly zero, unassigned atoms contribute zero, and
+    atomic contributions sum to the integrated dg_inter.  With partial
+    fragment coverage dg_intra = max(dg_total - dg_inter, 0) is only a
+    remainder, not a within-fragment delta-g.
     Returns None if *cancelled* returns True during evaluation.
     """
     if (
@@ -326,44 +335,83 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
             frag_sum_norm = np.linalg.norm(frag_grads.sum(axis=1), axis=1)
             dg_inter = np.maximum(g_inter - frag_sum_norm, 0.0)
             dg_inter_valid = np.where(valid, dg_inter, 0.0)
-            # Atomic contribution to dg_inter via symmetric inter-fragment
-            # atom-pair weights dg_pair(i, j) = |g_i| + |g_j| - |g_i + g_j|
-            # (Lu & Chen 2022), normalized at each active point to dg_inter.
+            # Atomic contribution to dg_inter: partition dg_inter across
+            # fragment pairs (A, B) via fragment-level cancellation
+            # dg_frag(A, B) = |g_A| + |g_B| - |g_A + g_B| (so net-zero or
+            # non-opposing spectator fragments get 0), then distribute each
+            # pair's share 50/50 using symmetric atom-pair weights
+            # dg_pair(i, j) = |g_i| + |g_j| - |g_i + g_j| (Lu & Chen 2022).
             nz = np.flatnonzero(dg_inter_valid > 0.0)
             if len(nz) > 0:
+                fg_nz = frag_grads[nz]  # (K, n_frag, 3)
+                fn_nz = np.linalg.norm(fg_nz, axis=2)  # (K, n_frag)
+                frag_pairs = []
+                fg_pair_tot = np.zeros(len(nz), dtype=float)
+                for fi in range(len(fragments)):
+                    g_fi = fg_nz[:, fi, :]
+                    n_fi = fn_nz[:, fi]
+                    for fj in range(fi + 1, len(fragments)):
+                        dg_f = np.maximum(
+                            n_fi
+                            + fn_nz[:, fj]
+                            - np.linalg.norm(g_fi + fg_nz[:, fj, :], axis=1),
+                            0.0,
+                        )
+                        if np.any(dg_f > 0.0):
+                            frag_pairs.append((fi, fj, dg_f))
+                            fg_pair_tot += dg_f
+                safe_fgtot = np.where(fg_pair_tot > 1e-30, fg_pair_tot, 1.0)
+                norm_fg = np.where(
+                    fg_pair_tot > 1e-30, dg_inter_valid[nz] / safe_fgtot, 0.0
+                )
                 gh_nz = grad_h[nz]  # (K, n_atoms, 3)
                 an_nz = np.linalg.norm(gh_nz, axis=2)  # (K, n_atoms)
-                pair_w = np.zeros((len(nz), n_atoms), dtype=float)
-                for fi in range(len(fragments)):
+                for fi, fj, dg_f in frag_pairs:
+                    share_ab = norm_fg * dg_f
+                    act = np.flatnonzero(share_ab > 0.0)
+                    if len(act) == 0:
+                        continue
                     grp_i = fragments[fi]
-                    gi = gh_nz[:, grp_i, :]  # (K, ni, 3)
-                    ni = an_nz[:, grp_i]  # (K, ni)
-                    for fj in range(fi + 1, len(fragments)):
-                        grp_j = fragments[fj]
-                        gj = gh_nz[:, grp_j, :]  # (K, nj, 3)
-                        nj = an_nz[:, grp_j]  # (K, nj)
-                        if len(grp_i) <= len(grp_j):
-                            for a_pos, a_idx in enumerate(grp_i):
-                                g_a = gi[:, a_pos : a_pos + 1, :]
-                                n_a = ni[:, a_pos : a_pos + 1]
-                                dg_pair = np.maximum(
-                                    n_a + nj - np.linalg.norm(g_a + gj, axis=2), 0.0
-                                )
-                                pair_w[:, a_idx] += dg_pair.sum(axis=1)
-                                pair_w[:, grp_j] += dg_pair
-                        else:
-                            for b_pos, b_idx in enumerate(grp_j):
-                                g_b = gj[:, b_pos : b_pos + 1, :]
-                                n_b = nj[:, b_pos : b_pos + 1]
-                                dg_pair = np.maximum(
-                                    ni + n_b - np.linalg.norm(gi + g_b, axis=2), 0.0
-                                )
-                                pair_w[:, grp_i] += dg_pair
-                                pair_w[:, b_idx] += dg_pair.sum(axis=1)
-                pair_tot = pair_w.sum(axis=1)
-                safe_ptot = np.where(pair_tot > 1e-30, pair_tot, 1.0)
-                scale = np.where(pair_tot > 1e-30, dg_inter_valid[nz] / safe_ptot, 0.0)
-                atom_sum += (scale[:, None] * pair_w).sum(axis=0)
+                    grp_j = fragments[fj]
+                    if len(act) == len(nz):
+                        gi = gh_nz[:, grp_i, :]
+                        ni = an_nz[:, grp_i]
+                        gj = gh_nz[:, grp_j, :]
+                        nj = an_nz[:, grp_j]
+                    else:
+                        gi = gh_nz[np.ix_(act, grp_i)]
+                        ni = an_nz[np.ix_(act, grp_i)]
+                        gj = gh_nz[np.ix_(act, grp_j)]
+                        nj = an_nz[np.ix_(act, grp_j)]
+                    w_i = np.zeros((len(act), len(grp_i)), dtype=float)
+                    w_j = np.zeros((len(act), len(grp_j)), dtype=float)
+                    if len(grp_i) <= len(grp_j):
+                        for a_pos in range(len(grp_i)):
+                            g_a = gi[:, a_pos : a_pos + 1, :]
+                            n_a = ni[:, a_pos : a_pos + 1]
+                            dg_pair = np.maximum(
+                                n_a + nj - np.linalg.norm(g_a + gj, axis=2), 0.0
+                            )
+                            w_i[:, a_pos] += dg_pair.sum(axis=1)
+                            w_j += dg_pair
+                    else:
+                        for b_pos in range(len(grp_j)):
+                            g_b = gj[:, b_pos : b_pos + 1, :]
+                            n_b = nj[:, b_pos : b_pos + 1]
+                            dg_pair = np.maximum(
+                                ni + n_b - np.linalg.norm(gi + g_b, axis=2), 0.0
+                            )
+                            w_i += dg_pair
+                            w_j[:, b_pos] += dg_pair.sum(axis=1)
+                    # w_i.sum(axis=1) == w_j.sum(axis=1), so dividing by
+                    # 2 * pair_ab_tot splits share_ab 50/50 between fi and fj.
+                    pair_ab_tot = w_i.sum(axis=1)
+                    safe_ptot = np.where(pair_ab_tot > 1e-30, 2.0 * pair_ab_tot, 1.0)
+                    scale = np.where(
+                        pair_ab_tot > 1e-30, share_ab[act] / safe_ptot, 0.0
+                    )
+                    atom_sum[grp_i] += (scale[:, None] * w_i).sum(axis=0)
+                    atom_sum[grp_j] += (scale[:, None] * w_j).sum(axis=0)
         else:
             dg_inter = np.zeros(len(rho), dtype=float)
             dg_inter_valid = dg_inter
@@ -443,7 +491,9 @@ def compute_grid(
         progress("Evaluating IGMH grid...", 0.0)
 
     done = 0
-    with ThreadPoolExecutor(max_workers=_THREADS) as pool:
+    pool = ThreadPoolExecutor(max_workers=_THREADS)
+    completed = False
+    try:
         futures = [pool.submit(eval_slab, ix) for ix in range(nx)]
         for fut in futures:
             if cancelled is not None and cancelled():
@@ -465,6 +515,9 @@ def compute_grid(
             done += 1
             if progress is not None:
                 progress("Evaluating IGMH grid...", done / nx)
+        completed = True
+    finally:
+        pool.shutdown(wait=completed, cancel_futures=not completed)
 
     dv = float(spacing) ** 3
     origin = np.array([xs[0], ys[0], zs[0]], dtype=float)
@@ -532,6 +585,9 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     """Build a PyVista PolyData delta-g isosurface colored by sign(lambda2)*rho (Angstrom)."""
     import pyvista as pv
 
+    iso = float(isovalue)
+    if not math.isfinite(iso):
+        raise ValueError("Isovalue must be finite.")
     arr = field_array(grid, quantity)
     vol = pv.ImageData(
         dimensions=grid.shape,
@@ -540,7 +596,7 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     )
     vol.point_data["dg"] = arr.ravel(order="F")
     vol.point_data["sign_lambda2_rho"] = grid.sign_lambda2_rho.ravel(order="F")
-    surf = vol.contour([float(isovalue)], scalars="dg")
+    surf = vol.contour([iso], scalars="dg")
     if surf.n_points == 0 or surf.n_cells == 0:
         return None
     if smooth:

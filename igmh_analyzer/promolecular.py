@@ -30,11 +30,14 @@ atomic density.  See scripts/FREE_ATOM_DENSITIES.md for details.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from .wavefunction import _ELEMENTS
 
 _SYMBOL_TO_Z = {sym: z for z, sym in enumerate(_ELEMENTS) if sym}
+_SYMBOL_TO_Z.update({"D": 1, "T": 1})
 
 #: (power p, coefficient c, decay length zeta in bohr) terms,
 #: Z = 1..103 (H..Lr).
@@ -1443,11 +1446,17 @@ _FREE_ATOM_TERMS = {
 }
 
 
-def atomic_number(symbol, charge=0.0):
+def atomic_number(symbol, charge=None):
+    if charge is not None:
+        q = float(charge)
+        if not math.isfinite(q) or q <= 0.0:
+            return 0
     z = _SYMBOL_TO_Z.get(symbol, 0)
     if z > 0:
         return z
-    return max(0, round(float(charge)))
+    if charge is None:
+        return 0
+    return max(0, round(q))
 
 
 def _term_integral(power, coeff, zeta):

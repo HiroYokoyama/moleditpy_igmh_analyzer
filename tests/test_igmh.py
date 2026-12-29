@@ -1,12 +1,13 @@
 """Unit tests for IGMH Hirshfeld partitioning, fragment parsing, and 3D/2D fields."""
 
 import os
+import re
 
 import numpy as np
 import pytest
 
 from igmh_analyzer import igmh, promolecular, settings
-from igmh_analyzer.wavefunction import read_wfn
+from igmh_analyzer.wavefunction import parse_wfn, parse_wfx, read_wfn
 
 FOLDER = os.path.join(os.path.dirname(__file__), "sample_outputs")
 
@@ -572,3 +573,157 @@ def test_isosurface_taubin_smoothing_preserves_volume_and_isovalue():
         wfn, smoothed.points / igmh.BOHR_TO_ANGSTROM, groups
     )
     assert float(np.median(sm_dg)) == pytest.approx(float(np.median(raw_dg)), rel=0.05)
+
+
+def test_element_labeled_ghost_atoms_wfx_wfn_cube_and_isotopes(tmp_path):
+    assert promolecular.atomic_number("I", 0.0) == 0
+    assert promolecular.atomic_number("O", 0.0) == 0
+    assert promolecular.atomic_number("O", -1.0) == 0
+    assert promolecular.atomic_number("O", float("nan")) == 0
+    # ECP atom with reduced positive nuclear charge still resolves via symbol
+    assert promolecular.atomic_number("I", 7.0) == 53
+    assert promolecular.atomic_number("O") == 8
+    # Hydrogen isotopes D and T map to Z = 1 unless zero-charge ghost
+    assert promolecular.atomic_number("D") == 1
+    assert promolecular.atomic_number("T") == 1
+    assert promolecular.atomic_number("D", 1.0) == 1
+    assert promolecular.atomic_number("D", 0.0) == 0
+
+    # 1. .wfx BSSE ghost atom (I converted to Z=0, charge=0.0, EDF removed)
+    with open(
+        os.path.join(FOLDER, "gaussian_hi_lanl2dz.wfx"), encoding="utf-8"
+    ) as handle:
+        raw_wfx = handle.read()
+    ghost_wfx = re.sub(
+        r"<Atomic Numbers>.*?</Atomic Numbers>",
+        "<Atomic Numbers>\n 1\n 0\n</Atomic Numbers>",
+        raw_wfx,
+        flags=re.DOTALL,
+    )
+    ghost_wfx = re.sub(
+        r"<Nuclear Charges>.*?</Nuclear Charges>",
+        "<Nuclear Charges>\n 1.000000000000E+00\n 0.000000000000E+00\n</Nuclear Charges>",
+        ghost_wfx,
+        flags=re.DOTALL,
+    )
+    ghost_wfx = re.sub(
+        r"<Additional Electron Density Function \(EDF\)>.*?"
+        r"</Additional Electron Density Function \(EDF\)>",
+        "",
+        ghost_wfx,
+        flags=re.DOTALL,
+    )
+    wfn_ghost_hi = parse_wfx(ghost_wfx)
+    assert list(wfn_ghost_hi.symbols) == ["H", "I"]
+    assert list(wfn_ghost_hi.charges) == [1.0, 0.0]
+    grid_hi = igmh.compute_grid(wfn_ghost_hi, [[0], [1]], spacing=0.35, margin=1.5)
+    assert grid_hi is not None
+    assert float(grid_hi.dg_inter.max()) == 0.0
+    assert np.all(grid_hi.atom_dg_inter == 0.0)
+
+    cube_path = tmp_path / "ghost_hi.cube"
+    igmh.write_cube(str(cube_path), wfn_ghost_hi, grid_hi)
+    cube_lines = cube_path.read_text(encoding="utf-8").splitlines()
+    assert int(cube_lines[6].split()[0]) == 1
+    assert int(cube_lines[7].split()[0]) == 0
+
+    # 2. .wfn BSSE counterpoise monomer (monomer 2 charges set to 0.0)
+    with open(os.path.join(FOLDER, "water_dimer.wfn"), encoding="utf-8") as handle:
+        raw_lines = handle.read().splitlines()
+    out_lines = []
+    atom_idx = 0
+    for line in raw_lines:
+        if "CENTRE" in line and "CHARGE" in line:
+            atom_idx += 1
+            if atom_idx >= 4:
+                line = re.sub(r"CHARGE\s*=\s*[0-9.]+", "CHARGE =  0.0", line)
+        out_lines.append(line)
+    wfn_bsse = parse_wfn("\n".join(out_lines) + "\n")
+    assert [
+        promolecular.atomic_number(s, c)
+        for s, c in zip(wfn_bsse.symbols, wfn_bsse.charges)
+    ] == [8, 1, 1, 0, 0, 0]
+    mid = 0.5 * (wfn_bsse.coords[2] + wfn_bsse.coords[3])
+    w, gw = promolecular.hirshfeld_weights(wfn_bsse, mid[None])
+    assert np.all(w[0, 3:] == 0.0)
+    assert np.all(gw[0, 3:] == 0.0)
+    assert float(w[0, :3].sum()) == pytest.approx(1.0, abs=1e-12)
+    assert igmh.auto_fragments(wfn_bsse) == [[0, 1, 2]]
+
+
+def test_auto_fragments_excludes_ghost_atoms_and_midbond_bq():
+    wfn = load("water_dimer.wfn")
+    mid = 0.5 * (wfn.coords[2] + wfn.coords[3])
+
+    for ghost_sym in ("Bq", "O"):
+
+        class WaterWithGhost:
+            symbols = tuple(wfn.symbols) + (ghost_sym,)
+            charges = np.append(wfn.charges, 0.0)
+            coords = np.vstack([wfn.coords, mid])
+
+        assert igmh.auto_fragments(WaterWithGhost()) == [[0, 1, 2], [3, 4, 5]]
+
+
+def test_three_fragment_spectator_and_multifragment_allocation():
+    # Issue #19: F1 has internally cancelling atomic gradients (g_F1 == 0)
+    # while F2 and F3 oppose each other along x. F1 must receive strictly 0%.
+    class Spectator3FragWfn:
+        symbols = ("H", "H", "H", "H")
+        charges = np.array([1.0, 1.0, 1.0, 1.0])
+        coords = np.array(
+            [
+                [0.0, 0.7, 0.0],
+                [0.0, -0.7, 0.0],
+                [-2.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ]
+        )
+
+        def derivatives(self, pts):
+            r2 = np.sum(pts**2, axis=1)
+            rho = 0.2 * np.exp(-0.2 * r2)
+            grad = -0.4 * rho[:, None] * pts
+            hess = np.zeros((len(pts), 3, 3))
+            return rho, grad, hess, np.zeros(len(pts))
+
+    _rho, dgi, _dgia, _dgt, _sl2, asum = igmh.evaluate_points(
+        Spectator3FragWfn(), np.array([[0.0, 0.0, 0.0]]), [[0, 1], [2], [3]]
+    )
+    assert dgi[0] > 0.0
+    assert asum[0] == 0.0 and asum[1] == 0.0
+    assert asum[2] == pytest.approx(0.5 * dgi[0], rel=1e-12)
+    assert asum[3] == pytest.approx(0.5 * dgi[0], rel=1e-12)
+    assert asum.sum() == pytest.approx(dgi[0], rel=1e-12)
+
+    # Parallel F1 & F2 opposing F3: F1 and F2 don't cancel each other,
+    # each cancels F3 equally -> F1 = 25%, F2 = 25%, F3 = 50%.
+    class Parallel3FragWfn:
+        symbols = ("H", "H", "H")
+        charges = np.array([1.0, 1.0, 1.0])
+        coords = np.array([[-2.0, 0.5, 0.0], [-2.0, -0.5, 0.0], [2.0, 0.0, 0.0]])
+
+        def derivatives(self, pts):
+            n = len(pts)
+            rho = np.full(n, 0.1)
+            grad = np.zeros((n, 3))
+            hess = np.zeros((n, 3, 3))
+            return rho, grad, hess, np.zeros(n)
+
+    _rho2, dgi2, _, _, _, asum2 = igmh.evaluate_points(
+        Parallel3FragWfn(), np.array([[0.0, 0.0, 0.0]]), [[0], [1], [2]]
+    )
+    assert dgi2[0] > 0.0
+    assert asum2.sum() == pytest.approx(dgi2[0], rel=1e-12)
+    assert asum2[0] == pytest.approx(asum2[1], rel=1e-12)
+    assert asum2[2] > asum2[0]
+
+
+def test_isosurface_mesh_rejects_nonfinite_isovalue():
+    pytest.importorskip("pyvista")
+    wfn = load("water_dimer.wfn")
+    grid = igmh.compute_grid(wfn, igmh.auto_fragments(wfn), spacing=0.60, margin=1.0)
+    assert grid is not None
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="finite"):
+            igmh.isosurface_mesh(grid, "dg_inter", isovalue=bad)

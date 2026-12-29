@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import logging
+import math
 import os
+import threading
 
 import numpy as np
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -28,7 +30,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import PLUGIN_VERSION, igmh, settings
+from . import PLUGIN_VERSION, igmh, promolecular, settings
 from .scatter_window import ScatterWindow
 from .wavefunction import BOHR_TO_ANGSTROM, WfnError, read_wfn
 
@@ -71,30 +73,65 @@ def build_molecule(wfn):
 
     mol = Chem.RWMol()
     table = Chem.GetPeriodicTable()
-    for symbol in wfn.symbols:
-        if symbol in ("D", "T"):
+    charges = getattr(wfn, "charges", None)
+    atomic_nums = []
+    for i, symbol in enumerate(wfn.symbols):
+        if (
+            charges is not None
+            and i < len(charges)
+            and (not math.isfinite(float(charges[i])) or float(charges[i]) <= 0.0)
+        ):
+            atomic_num = 0
+        elif symbol in ("D", "T"):
             atomic_num = 1
         else:
             try:
                 atomic_num = table.GetAtomicNumber(symbol)
             except RuntimeError:
                 atomic_num = 0
+        atomic_nums.append(atomic_num)
         atom = Chem.Atom(atomic_num)
         atom.SetNoImplicit(True)
-        if symbol == "D":
+        if atomic_num == 1 and symbol == "D":
             atom.SetIsotope(2)
-        elif symbol == "T":
+        elif atomic_num == 1 and symbol == "T":
             atom.SetIsotope(3)
         mol.AddAtom(atom)
+    coords_ang = wfn.coords * BOHR_TO_ANGSTROM
     conf = Chem.Conformer(len(wfn.symbols))
-    for i, pos in enumerate(wfn.coords * BOHR_TO_ANGSTROM):
+    for i, pos in enumerate(coords_ang):
         conf.SetAtomPosition(i, pos.tolist())
     mol.AddConformer(conf, assignId=True)
-    result = mol.GetMol()
-    try:
-        rdDetermineBonds.DetermineConnectivity(result)
-    except (ValueError, RuntimeError):
-        pass
+    if all(z > 0 for z in atomic_nums):
+        result = mol.GetMol()
+        try:
+            rdDetermineBonds.DetermineConnectivity(result)
+        except (ValueError, RuntimeError):
+            pass
+    else:
+        # Determine connectivity on real atoms only so ghost centers (Z = 0)
+        # neither receive bonds nor steal valence slots from nearby real atoms.
+        real_indices = [i for i, z in enumerate(atomic_nums) if z > 0]
+        if len(real_indices) >= 2:
+            real_rw = Chem.RWMol()
+            for idx in real_indices:
+                a = Chem.Atom(atomic_nums[idx])
+                a.SetNoImplicit(True)
+                real_rw.AddAtom(a)
+            real_conf = Chem.Conformer(len(real_indices))
+            for pos_i, orig_i in enumerate(real_indices):
+                real_conf.SetAtomPosition(pos_i, coords_ang[orig_i].tolist())
+            real_rw.AddConformer(real_conf, assignId=True)
+            real_mol = real_rw.GetMol()
+            try:
+                rdDetermineBonds.DetermineConnectivity(real_mol)
+            except (ValueError, RuntimeError):
+                pass
+            for bond in real_mol.GetBonds():
+                u = real_indices[bond.GetBeginAtomIdx()]
+                v = real_indices[bond.GetEndAtomIdx()]
+                mol.AddBond(u, v, bond.GetBondType())
+        result = mol.GetMol()
     result.UpdatePropertyCache(strict=False)
     Chem.FastFindRings(result)
     return result
@@ -140,29 +177,42 @@ class _GridWorker(QThread):
         self.fragments = fragments
         self.spacing = spacing
         self.margin = margin
+        # Pure-Python Event so detached ThreadPoolExecutor workers never call
+        # a C++ QObject method after this QThread is deleted on cancellation.
+        self._cancel_event = threading.Event()
+
+    def requestInterruption(self):
+        self._cancel_event.set()
+        super().requestInterruption()
+
+    def cancel(self):
+        self.requestInterruption()
 
     def run(self):
+        cancel_check = self._cancel_event.is_set
         try:
             grid = igmh.compute_grid(
                 self.wfn,
                 self.fragments,
                 spacing=self.spacing,
                 margin=self.margin,
-                progress=lambda msg, frac: self.progressed.emit(msg, frac),
-                cancelled=self.isInterruptionRequested,
+                progress=lambda msg, frac: (
+                    None if cancel_check() else self.progressed.emit(msg, frac)
+                ),
+                cancelled=cancel_check,
             )
         except MemoryError:
-            if not self.isInterruptionRequested():
+            if not cancel_check():
                 self.failed.emit(
                     "Out of memory evaluating the IGMH grid; "
                     "increase the spacing or reduce the margin."
                 )
             return
         except (RuntimeError, ValueError, OSError) as exc:
-            if not self.isInterruptionRequested():
+            if not cancel_check():
                 self.failed.emit(str(exc))
             return
-        if not self.isInterruptionRequested() and grid is not None:
+        if not cancel_check() and grid is not None:
             self.finished_grid.emit(grid)
 
 
@@ -410,16 +460,26 @@ class IgmhDialog(QDialog):
             self.frag_summary.setText(f"Invalid fragments: {exc}")
             return
         sizes = ", ".join(f"F{i + 1}: {len(g)} atoms" for i, g in enumerate(groups))
-        covered = sum(len(g) for g in groups)
+        covered_set = {idx for g in groups for idx in g}
+        uncovered_real = sum(
+            1
+            for idx in range(len(self.wfn.symbols))
+            if idx not in covered_set
+            and promolecular.atomic_number(self.wfn.symbols[idx], self.wfn.charges[idx])
+            > 0
+        )
+        uncovered_ghost = (len(self.wfn.symbols) - len(covered_set)) - uncovered_real
         notes = []
         if len(groups) == 1:
             notes.append("Single fragment: delta-g_inter is zero by definition.")
-        if covered < len(self.wfn.symbols):
+        if uncovered_real > 0:
             notes.append(
-                f"{len(self.wfn.symbols) - covered} atom(s) in no fragment: "
+                f"{uncovered_real} atom(s) in no fragment: "
                 "they contribute nothing and delta-g_intra is only the "
                 "remainder max(delta-g_total - delta-g_inter, 0)."
             )
+        if uncovered_ghost > 0:
+            notes.append(f"{uncovered_ghost} ghost center(s) omitted.")
         note = (" " + " ".join(notes)) if notes else ""
         self.frag_summary.setText(f"{len(groups)} fragment(s) ({sizes}).{note}")
 
@@ -468,7 +528,6 @@ class IgmhDialog(QDialog):
         return True
 
     def load_file(self, path, expected=None, fragments_text=None):
-        self._stop_worker()
         try:
             wfn = igmh.validate_wavefunction(read_wfn(path))
         except (OSError, WfnError) as exc:
@@ -476,12 +535,13 @@ class IgmhDialog(QDialog):
                 self, "IGMH Analyzer", f"Could not read wavefunction:\n{exc}"
             )
             return False
-        if expected is None and not self._prepare_host_for_new_file():
-            return False
         if expected is not None and not same_geometry(build_molecule(wfn), expected):
             self.status.setText(
                 f"{os.path.basename(path)} does not match the project molecule."
             )
+            return False
+        self._stop_worker()
+        if expected is None and not self._prepare_host_for_new_file():
             return False
         self.close_scatter()
         self.clear_overlay()
@@ -742,7 +802,7 @@ class IgmhDialog(QDialog):
                     sig.disconnect()
                 except (RuntimeError, TypeError):
                     pass
-            worker.requestInterruption()
+            worker.cancel()
             worker.wait()
             worker.deleteLater()
             self.progress.setVisible(False)
@@ -813,7 +873,8 @@ class IgmhDialog(QDialog):
             self._scatter.close()
 
     def export_table_csv(self):
-        if self.grid is None or self.wfn is None:
+        grid, wfn = self.grid, self.wfn
+        if grid is None or wfn is None:
             return
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -821,7 +882,7 @@ class IgmhDialog(QDialog):
             "igmh_atoms.csv",
             "CSV Files (*.csv);;All Files (*)",
         )
-        if not path:
+        if not path or self.grid is not grid or self.wfn is not wfn:
             return
         try:
             with open(path, "w", encoding="utf-8", newline="") as handle:
@@ -841,7 +902,8 @@ class IgmhDialog(QDialog):
             QMessageBox.critical(self, "IGMH Analyzer", f"Could not export CSV:\n{exc}")
 
     def export_cube(self):
-        if self.grid is None or self.wfn is None:
+        grid, wfn = self.grid, self.wfn
+        if grid is None or wfn is None:
             return
         qty = self.settings["quantity"]
         path, _ = QFileDialog.getSaveFileName(
@@ -850,10 +912,10 @@ class IgmhDialog(QDialog):
             f"igmh_{qty}.cube",
             "Gaussian Cube Files (*.cube *.cub);;All Files (*)",
         )
-        if not path:
+        if not path or self.grid is not grid or self.wfn is not wfn:
             return
         try:
-            igmh.write_cube(path, self.wfn, self.grid, qty)
+            igmh.write_cube(path, wfn, grid, qty)
         except (OSError, ValueError) as exc:
             QMessageBox.critical(
                 self, "IGMH Analyzer", f"Could not export cube file:\n{exc}"
@@ -885,11 +947,14 @@ class IgmhDialog(QDialog):
         }
 
     def restore(self, path, fragments=None, options=None):
-        self._stop_worker()
-        # Spins below are set with signals blocked, so _invalidate_results
-        # would not run; clear any old grid now so a failed load cannot
-        # leave it exportable under the restored settings.
-        self._invalidate_results()
+        expected = self.context.current_molecule
+        if expected is None:
+            self.status.setText(
+                f"No project molecule is open; {os.path.basename(path)} was not restored."
+            )
+            return False
+        if not self.load_file(path, expected=expected, fragments_text=fragments):
+            return False
         if isinstance(options, dict):
             self.settings = settings.sanitize({**self.settings, **options})
             widgets = (
@@ -924,13 +989,7 @@ class IgmhDialog(QDialog):
             finally:
                 for widget in widgets:
                     widget.blockSignals(False)
-        expected = self.context.current_molecule
-        if expected is None:
-            self.status.setText(
-                f"No project molecule is open; {os.path.basename(path)} was not restored."
-            )
-            return False
-        return self.load_file(path, expected=expected, fragments_text=fragments)
+        return True
 
     def _cleanup(self):
         self._stop_worker()

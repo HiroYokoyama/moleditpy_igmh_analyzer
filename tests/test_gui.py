@@ -378,7 +378,9 @@ def test_mid_calculation_change_discards_result(context, qapp):
     window.close()
 
 
-def test_restore_failure_clears_stale_grid(context, qapp, monkeypatch):
+def test_restore_failure_preserves_state_without_mutating_settings(
+    context, qapp, monkeypatch
+):
     context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
     window = context.windows[plugin.WINDOW_ID]
     assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
@@ -387,19 +389,34 @@ def test_restore_failure_clears_stale_grid(context, qapp, monkeypatch):
     window.start_calculation()
     assert window._worker is not None and window._worker.wait(30000)
     qapp.processEvents()
-    assert window.grid is not None and window.cube_button.isEnabled()
+    saved_grid = window.grid
+    assert saved_grid is not None and window.cube_button.isEnabled()
 
     monkeypatch.setattr(QtWidgets.QMessageBox, "critical", MagicMock())
-    window.restore(
+    # Missing file: validate before mutating settings, spinboxes, or current grid
+    ok = window.restore(
         os.path.join(FOLDER, "does_not_exist.wfn"),
         fragments="1-3; 4-6",
-        options={"grid_spacing": 0.20, "grid_margin": 3.0},
+        options={"grid_spacing": 0.20, "grid_margin": 3.0, "show_surface": False},
     )
-    assert window.spacing_spin.value() == pytest.approx(0.20)
-    assert window.grid is None
-    assert window.table.rowCount() == 0
-    assert not window.cube_button.isEnabled()
-    assert not window.export_button.isEnabled()
+    assert ok is False
+    assert window.spacing_spin.value() == pytest.approx(0.50)
+    assert window.margin_spin.value() == pytest.approx(1.0)
+    assert window.show_check.isChecked() is True
+    assert window.settings["show_surface"] is True
+    assert window.grid is saved_grid
+    assert window.cube_button.isEnabled()
+
+    # Geometry mismatch: also must not mutate settings or widgets
+    ok2 = window.restore(
+        os.path.join(FOLDER, "benzene.wfn"),
+        fragments="1-6; 7-12",
+        options={"grid_spacing": 0.20, "show_surface": False},
+    )
+    assert ok2 is False
+    assert window.spacing_spin.value() == pytest.approx(0.50)
+    assert window.show_check.isChecked() is True
+    assert window.grid is saved_grid
     window.close()
 
 
@@ -586,3 +603,124 @@ def test_host_knows_that_bond_orders_are_unknown(context, monkeypatch):
     assert mol.GetIntProp("_xyz_skip_checks") == 1
     assert sum(atom.GetTotalNumHs() for atom in mol.GetAtoms()) == 0
     assert mol.GetRingInfo().NumRings() == 1
+
+
+def test_build_molecule_ghost_atoms_unbonded():
+    from igmh_analyzer import gui as gui_mod
+    from igmh_analyzer.wavefunction import BOHR_TO_ANGSTROM
+
+    # Element-labeled zero-charge ghost O placed at covalent distance (0.96 A)
+    # must get Z = 0 and zero bonds.
+    class GhostWfn:
+        symbols = ("O", "H", "O", "Bq")
+        charges = np.array([8.0, 1.0, 0.0, 0.0])
+        coords = (
+            np.array(
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.96, 0.0, 0.0],
+                    [0.0, 0.96, 0.0],
+                    [0.48, 0.48, 0.0],
+                ]
+            )
+            / BOHR_TO_ANGSTROM
+        )
+
+    mol = gui_mod.build_molecule(GhostWfn())
+    assert [a.GetAtomicNum() for a in mol.GetAtoms()] == [8, 1, 0, 0]
+    bonds = {
+        tuple(sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))) for b in mol.GetBonds()
+    }
+    assert bonds == {(0, 1)}
+
+
+def test_grid_worker_cancellation_uses_pure_python_event(monkeypatch):
+    from igmh_analyzer import gui as gui_mod
+
+    captured = {}
+
+    def fake_compute_grid(_wfn, _fragments, **_kwargs):
+        captured["cancelled"] = _kwargs["cancelled"]
+
+    monkeypatch.setattr(gui_mod.igmh, "compute_grid", fake_compute_grid)
+    worker = gui_mod._GridWorker(MagicMock(), [[0], [1]], 0.5, 1.0)
+    worker.run()
+    cancel_fn = captured["cancelled"]
+    assert cancel_fn is not worker.isInterruptionRequested
+    assert cancel_fn() is False
+    worker.cancel()
+    assert cancel_fn() is True
+
+
+def test_export_reentrancy_during_file_dialog(context, qapp, tmp_path, monkeypatch):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert window.grid is not None
+
+    # Cube export: invalidation while QFileDialog is open must not crash or write
+    cube_out = tmp_path / "reentrant.cube"
+
+    def invalidate_and_return_cube(*_args, **_kwargs):
+        window._invalidate_results()
+        return (str(cube_out), "")
+
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getSaveFileName", invalidate_and_return_cube
+    )
+    window.export_cube()
+    assert not cube_out.exists()
+
+    # Recompute and test table CSV + scatter CSV + scatter image re-entrancy
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+
+    csv_out = tmp_path / "reentrant_atoms.csv"
+
+    def invalidate_and_return_csv(*_args, **_kwargs):
+        window._invalidate_results()
+        return (str(csv_out), "")
+
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getSaveFileName", invalidate_and_return_csv
+    )
+    window.export_table_csv()
+    assert not csv_out.exists()
+
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    window.open_scatter()
+    assert window._scatter is not None
+
+    scatter_csv = tmp_path / "reentrant_scatter.csv"
+
+    def close_scatter_and_return_csv(*_args, **_kwargs):
+        window.close_scatter()
+        return (str(scatter_csv), "")
+
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getSaveFileName", close_scatter_and_return_csv
+    )
+    window._scatter.export_csv()
+    assert not scatter_csv.exists()
+
+    window.open_scatter()
+    scatter_img = tmp_path / "reentrant_scatter.png"
+
+    def close_scatter_and_return_img(*_args, **_kwargs):
+        window.close_scatter()
+        return (str(scatter_img), "")
+
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getSaveFileName", close_scatter_and_return_img
+    )
+    window._scatter.save_image()
+    assert not scatter_img.exists()
+    window.close()
