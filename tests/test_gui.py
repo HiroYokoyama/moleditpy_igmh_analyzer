@@ -772,3 +772,60 @@ def test_scatter_range_boxes_always_show_the_drawn_range(qapp):
     window.x_max.setValue(-0.5)
     check()
     window.close()
+
+
+def test_calculation_reads_a_rewritten_file_again(context, qapp, tmp_path, monkeypatch):
+    with open(os.path.join(FOLDER, "water_dimer.wfn"), encoding="utf-8") as handle:
+        text = handle.read()
+    path = tmp_path / "job.wfn"
+    path.write_text(text, encoding="utf-8")
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(str(path))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.frag_edit.setText("1-3; 4-5")
+
+    def calculate():
+        window.start_calculation()
+        assert window._worker is not None and window._worker.wait(30000)
+        qapp.processEvents()
+        return window.grid
+
+    first = calculate()
+    molecule, shown = context.current_molecule, context.draw_calls
+    assert calculate().rho == pytest.approx(first.rho)
+    assert context.draw_calls == shown  # an unchanged file is not read again
+
+    # Same molecule, another density: used at once, with the same fragments.
+    assert text.count("OCC NO =   2.00000000") == 10
+    path.write_text(
+        text.replace("OCC NO =   2.00000000", "OCC NO =   1.00000000"),
+        encoding="utf-8",
+    )
+    second = calculate()
+    assert second.rho == pytest.approx(0.5 * first.rho)
+    assert second.fragments == first.fragments
+    assert context.current_molecule is molecule
+
+    # A file that cannot be read stops the calculation.
+    critical = MagicMock()
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", critical)
+    path.write_text("broken", encoding="utf-8")
+    window.start_calculation()
+    assert critical.call_count == 1 and window._worker is None
+
+    # Another molecule: shown first, and the fragments are detected again.
+    with open(os.path.join(FOLDER, "h2o_631gd.wfn"), encoding="utf-8") as handle:
+        path.write_text(handle.read(), encoding="utf-8")
+    window.start_calculation()
+    assert window._worker is None and window.grid is None
+    assert "another geometry" in window.status.text()
+    assert context.current_molecule.GetNumAtoms() == 3
+    assert window.frag_edit.text() == "1-3"
+    assert calculate() is not None
+
+    # A file that is gone does not stop anything.
+    path.unlink()
+    assert calculate() is not None
+    window.close()
