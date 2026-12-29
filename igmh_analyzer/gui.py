@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import logging
 import math
 import os
@@ -64,6 +65,15 @@ def discard(window):
     window.timer.stop()
     window.clear_overlay()
     window.deleteLater()
+
+
+def file_digest(path):
+    """SHA-256 of the content of the file, or None if it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def build_molecule(wfn):
@@ -229,6 +239,7 @@ class IgmhDialog(QDialog):
         self.settings = settings.load_settings()
         self.wfn = None
         self.path = ""
+        self._digest = None  # of the file content that self.wfn was read from
         self.grid = None
         self._molecule = None
         self._molecule_actors = {}
@@ -528,6 +539,7 @@ class IgmhDialog(QDialog):
         return True
 
     def load_file(self, path, expected=None, fragments_text=None):
+        digest = file_digest(path)
         try:
             wfn = igmh.validate_wavefunction(read_wfn(path))
         except (OSError, WfnError) as exc:
@@ -547,6 +559,7 @@ class IgmhDialog(QDialog):
         self.clear_overlay()
         self.wfn = wfn
         self.path = path
+        self._digest = digest
         self.grid = None
         self.table.setRowCount(0)
         self.calc_button.setEnabled(True)
@@ -653,8 +666,36 @@ class IgmhDialog(QDialog):
             if self.grid is not None:
                 self.draw()
 
+    def _reload_changed_file(self):
+        """Read the file again if it was rewritten; False if it must be checked first."""
+        if file_digest(self.path) in (None, self._digest):
+            return True
+        try:
+            wfn = igmh.validate_wavefunction(read_wfn(self.path))
+        except (OSError, WfnError) as exc:
+            QMessageBox.critical(
+                self,
+                "IGMH Analyzer",
+                f"The file was rewritten and cannot be read any more:\n{exc}",
+            )
+            return False
+        if same_geometry(build_molecule(wfn), self._molecule):
+            return self.load_file(
+                self.path,
+                expected=self.context.current_molecule,
+                fragments_text=self.frag_edit.text(),
+            )
+        if self.load_file(self.path):
+            self.status.setText(
+                "The file was rewritten with another geometry and was read again. "
+                "Verify fragments and press Calculate IGMH Grid."
+            )
+        return False
+
     def start_calculation(self):
         if self.wfn is None or self._worker is not None:
+            return
+        if not self._reload_changed_file():
             return
         try:
             fragments = igmh.parse_fragments(
@@ -926,11 +967,17 @@ class IgmhDialog(QDialog):
     def state_for_project(self):
         if not self.isVisible() or not self.path or not self.is_shown():
             return {}
+        # self.settings only learns the grid when a calculation starts.
+        shown = {
+            **self.settings,
+            "grid_spacing": self.spacing_spin.value(),
+            "grid_margin": self.margin_spin.value(),
+        }
         return {
             "wfn": self.path,
             "fragments": self.frag_edit.text(),
             "options": {
-                k: self.settings[k]
+                k: shown[k]
                 for k in (
                     "grid_spacing",
                     "grid_margin",

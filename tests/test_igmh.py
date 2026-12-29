@@ -58,6 +58,9 @@ def test_auto_fragments_and_parser():
         igmh.parse_fragments("a; 4-6", 6)
     with pytest.raises(ValueError, match="Invalid atom"):
         igmh.parse_fragments("1-x; 4-6", 6)
+    for text in ("1_3; 4", "1-1_0; 12"):  # int() reads 1_3 as 13
+        with pytest.raises(ValueError, match="Invalid atom"):
+            igmh.parse_fragments(text, 20)
 
 
 def test_water_dimer_igmh_grid_and_isosurface():
@@ -331,6 +334,31 @@ def test_chunk_and_bool_index_validation():
         igmh.evaluate_points(wfn, np.zeros((1, 3)), [[True], [1]])
 
 
+def test_slightly_negative_natural_occupations_are_used_unchanged():
+    wfn = load("h2o_mp2.wfn")  # relaxed MP2 density
+    before = wfn.occupations.copy()
+    assert before.min() == pytest.approx(-0.0004511)
+    grid = igmh.compute_grid(wfn, [[0], [1, 2]], spacing=0.5, margin=2.0)
+    assert np.array_equal(wfn.occupations, before)
+    corner = grid.origin + grid.spacing * np.arange(3)
+    phi = wfn._orbitals(corner[None], 0)[0][0]
+    assert grid.rho[0, 1, 2] == pytest.approx(float(phi**2 @ before), rel=1e-12)
+    assert grid.atom_dg_percent.sum() == pytest.approx(100.0)
+
+    # Where the density itself is negative, no field may be left over.
+    wfn.occupations[:] = 0.0
+    wfn.occupations[-1] = -0.05
+    grid = igmh.compute_grid(wfn, [[0], [1, 2]], spacing=0.5, margin=2.0)
+    assert grid.rho.min() < 0.0
+    for name in ("dg_inter", "dg_intra", "dg_total", "sign_lambda2_rho"):
+        assert not getattr(grid, name).any()
+    assert not grid.atom_dg_inter.any()
+
+    wfn.occupations[-1] = -0.11
+    with pytest.raises(ValueError, match="negative orbital occupation"):
+        igmh.validate_wavefunction(wfn)
+
+
 def test_grid_point_cap_and_wavefunction_validation():
     wfn = load("water_dimer.wfn")
     groups = igmh.auto_fragments(wfn)
@@ -473,6 +501,89 @@ def test_all_103_free_atoms_positive_cusp_monotone_and_bounded_tails():
             )
             ratio = fit_val / float(raw[f"rho_Z{z}"][idx12])
             assert 0.5 <= ratio <= 2.0, (z, ratio)
+
+
+def test_transition_metal_densities_are_those_of_the_ground_states():
+    # Electrons beyond 4 bohr of d^k s^2 (Np: f^4 d^1 s^2) atoms, from SCF
+    # calculations with these occupations. An excited d^(k+1) s^1 state has
+    # 17-32 % fewer, the s^2 p^1 state of Y 27 % more.
+    outer = {
+        25: 0.5494,
+        26: 0.4840,
+        27: 0.4307,
+        28: 0.3850,
+        39: 1.1123,
+        43: 0.7010,
+        75: 0.6206,
+        76: 0.5384,
+        77: 0.4688,
+        93: 1.2886,
+    }
+    raw = np.load(
+        os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "scripts",
+            "free_atom_radial_densities.npz",
+        )
+    )
+    r = raw["r"]
+    fine = np.linspace(4.0, 40.0, 7201)
+    for z, expected in outer.items():
+        terms = promolecular._FREE_ATOM_TERMS[z]
+
+        def fitted(x, terms=terms):
+            return sum(c * x**p * np.exp(-x / zeta) for p, c, zeta in terms)
+
+        assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-8)
+        assert fitted(np.array([0.0]))[0] > 0
+        assert (np.diff(fitted(np.geomspace(1e-7, 30.0, 5000))) < 0).all()
+        shell = 4 * np.pi * fine**2 * fitted(fine)
+        count = float(((shell[1:] + shell[:-1]) / 2 * np.diff(fine)).sum())
+        assert count == pytest.approx(expected, rel=0.04), z
+        used = (r > 1) & (r < 8)
+        limit = 0.15 if z == 39 else 0.06
+        error = np.abs(fitted(r[used]) / raw[f"rho_Z{z}"][used] - 1)
+        assert error.max() < limit, z
+
+
+def test_generator_fixes_the_occupations_of_the_ground_states():
+    pytest.importorskip("scipy")
+    import importlib.util
+
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "scripts", "generate_free_atom_densities.py"
+    )
+    spec = importlib.util.spec_from_file_location("free_atom_generator", path)
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    assert set(generator.GROUND_STATES) == {25, 26, 27, 28, 39, 43, 75, 76, 77, 93}
+    for z in generator.GROUND_STATES:
+        occupations = generator.ground_state_occupations(z)
+        assert sum(a + b for a, b in occupations.values()) == z
+        spin = sum(a - b for a, b in occupations.values())
+        assert spin == generator.SPINS[z - 1]
+
+    class Iron:
+        """One basis function for each electron pair, s, p and d shells apart."""
+
+        nbas = 3
+
+        def bas_angular(self, shell):
+            return shell
+
+        def bas_nctr(self, _shell):
+            return 1
+
+        def intor(self, _name):
+            return np.eye(9)
+
+    def density(s, p, d):
+        return np.diag([s] + [p / 3] * 3 + [d / 5] * 5)
+
+    generator.check_populations(26, Iron(), density(8, 12, 6))
+    with pytest.raises(RuntimeError, match="expected"):
+        generator.check_populations(26, Iron(), density(7, 12, 7))
 
 
 def test_hi_lanl2dz_no_nuclear_dg_explosion():

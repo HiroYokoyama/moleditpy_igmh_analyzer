@@ -17,6 +17,11 @@ and can be refitted without PySCF:
 
     python scripts/generate_free_atom_densities.py --refit [Z ...]
 
+Mn, Fe, Co, Ni, Y, Tc, Re, Os, Ir and Np are calculated with the
+occupations of their ground states (`GROUND_STATES` in the script). The
+total spin alone let the SCF stop in an excited state, for example
+3d7 4s1 instead of 3d6 4s2 for Fe, 0.124 Eh higher.
+
 ## Superheavy elements (Z > 103)
 
 Elements Z = 104–118 (Rf–Og) do not have bundled `ANO-RCC` or `SARC-DKH`
