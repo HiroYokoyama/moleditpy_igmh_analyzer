@@ -544,5 +544,5 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     if surf.n_points == 0 or surf.n_cells == 0:
         return None
     if smooth:
-        surf = surf.smooth(n_iter=15, relaxation_factor=0.1)
+        surf = surf.smooth_taubin(n_iter=15, pass_band=0.1)
     return surf

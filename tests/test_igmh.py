@@ -549,3 +549,26 @@ def test_write_cube_negative_three_digit_exponent_separation(tmp_path):
         values.extend(float(t) for t in toks)
     assert len(values) == grid.n_points
     assert np.allclose(values, -1.0e-120, rtol=1e-5, atol=0.0)
+
+
+def test_isosurface_taubin_smoothing_preserves_volume_and_isovalue():
+    pytest.importorskip("pyvista")
+    wfn = load("water_dimer.wfn")
+    groups = igmh.auto_fragments(wfn)
+    grid = igmh.compute_grid(wfn, groups, spacing=0.25, margin=1.5)
+    assert grid is not None
+
+    raw = igmh.isosurface_mesh(grid, "dg_inter", isovalue=0.005, smooth=False)
+    smoothed = igmh.isosurface_mesh(grid, "dg_inter", isovalue=0.005, smooth=True)
+    assert raw is not None and smoothed is not None
+    assert raw.volume > 0.0
+    # Taubin smoothing preserves volume within ~0.2% (Laplacian shrinks by ~14%)
+    assert smoothed.volume == pytest.approx(raw.volume, rel=0.02)
+
+    _, raw_dg, _, _, _, _ = igmh.evaluate_points(
+        wfn, raw.points / igmh.BOHR_TO_ANGSTROM, groups
+    )
+    _, sm_dg, _, _, _, _ = igmh.evaluate_points(
+        wfn, smoothed.points / igmh.BOHR_TO_ANGSTROM, groups
+    )
+    assert float(np.median(sm_dg)) == pytest.approx(float(np.median(raw_dg)), rel=0.05)

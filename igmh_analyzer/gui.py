@@ -742,8 +742,11 @@ class IgmhDialog(QDialog):
         self._overlay_actors = {_OVERLAY}
         plotter = self.context.plotter
         if plotter is not None:
-            plotter.remove_actor(_OVERLAY, render=False)
-            plotter.render()
+            try:
+                plotter.remove_actor(_OVERLAY, render=False)
+                plotter.render()
+            except RuntimeError:
+                pass
 
     def draw(self):
         plotter = self.context.plotter
@@ -843,7 +846,7 @@ class IgmhDialog(QDialog):
         self.status.setText(f"Exported {qty} cube to {os.path.basename(path)}.")
 
     def state_for_project(self):
-        if not self.path or not self.is_shown():
+        if not self.isVisible() or not self.path or not self.is_shown():
             return {}
         return {
             "wfn": self.path,

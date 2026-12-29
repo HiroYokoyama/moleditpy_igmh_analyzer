@@ -548,3 +548,27 @@ def test_restore_with_no_project_molecule_does_not_clear_host(
     assert window.wfn is None
     assert "No project molecule" in window.status.text()
     window.close()
+
+
+def test_state_for_project_empty_when_closed_and_clear_overlay_tolerates_runtime_error(
+    context, qapp
+):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    assert window.isVisible()
+    assert context.save().get("wfn", "").endswith("water_dimer.wfn")
+
+    window.close()
+    assert not window.isVisible()
+    assert context.save() == {}
+
+    class TornDownPlotter:
+        def remove_actor(self, *_args, **_kwargs):
+            raise RuntimeError("Plotter already torn down.")
+
+        def render(self):
+            raise RuntimeError("Plotter already torn down.")
+
+    context.plotter = TornDownPlotter()
+    window.clear_overlay()
