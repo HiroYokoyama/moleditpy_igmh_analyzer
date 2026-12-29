@@ -80,6 +80,7 @@ def build_molecule(wfn):
             except RuntimeError:
                 atomic_num = 0
         atom = Chem.Atom(atomic_num)
+        atom.SetNoImplicit(True)
         if symbol == "D":
             atom.SetIsotope(2)
         elif symbol == "T":
@@ -94,7 +95,22 @@ def build_molecule(wfn):
         rdDetermineBonds.DetermineConnectivity(result)
     except (ValueError, RuntimeError):
         pass
+    result.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(result)
     return result
+
+
+def share_molecule(context, mol):
+    """Make *mol*, whose bonds come from the distances alone, the host's molecule.
+
+    MoleditPy then offers no 3D optimization and takes the properties from the atoms,
+    as for an XYZ file read without bond orders.
+    """
+    mol.SetIntProp("_xyz_skip_checks", 1)
+    host = context.get_main_window()
+    if host is not None:
+        host.is_xyz_derived = True
+    context.current_molecule = mol
 
 
 def same_geometry(first, second):
@@ -510,7 +526,7 @@ class IgmhDialog(QDialog):
         shown = present
         if shown is None:
             shown = Chem.Mol(self._molecule)
-            self.context.current_molecule = shown
+            share_molecule(self.context, shown)
         else:
             self.context.draw_molecule_3d(shown)
         self.note_molecule_actors()
