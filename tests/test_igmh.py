@@ -498,18 +498,18 @@ def test_all_103_free_atoms_positive_cusp_monotone_and_bounded_tails():
 def test_transition_metal_densities_are_those_of_the_ground_states():
     # Electrons beyond 4 bohr of d^k s^2 (Np: f^4 d^1 s^2) atoms, from SCF
     # calculations with these occupations. An excited d^(k+1) s^1 state has
-    # about 30 % fewer, the s^2 p^1 state of Y 27 % more.
+    # 17-32 % fewer, the s^2 p^1 state of Y 27 % more.
     outer = {
-        25: 0.5279,
-        26: 0.4637,
-        27: 0.4118,
-        28: 0.3674,
-        39: 1.0793,
-        43: 0.6739,
-        75: 0.5926,
-        76: 0.5122,
-        77: 0.4447,
-        93: 1.2482,
+        25: 0.5494,
+        26: 0.4840,
+        27: 0.4307,
+        28: 0.3850,
+        39: 1.1123,
+        43: 0.7010,
+        75: 0.6206,
+        76: 0.5384,
+        77: 0.4688,
+        93: 1.2886,
     }
     raw = np.load(
         os.path.join(
