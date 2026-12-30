@@ -42,8 +42,9 @@ run `--refit` to regenerate `_FREE_ATOM_TERMS` in
 
 ## Validation so far
 
-Water dimer fixture vs Multiwfn 2026.12.26 binary output, identical
-grid (origin (-6,-3,-3) bohr, spacing 0.25 bohr, 49x25x25,
-fragments 1-3 / 4-6): delta-g_inter integral 0.0809 vs 0.0812,
-max 0.0345 vs 0.0349, correlation 0.99991; delta-g_total integral
-1.718 vs 1.720, correlation 0.99999; sign(lambda2)rho exact.
+Water dimer fixture vs Multiwfn 3.8(dev), update of 8 December 2024,
+identical grid (origin (-6,-3,-3) bohr, spacing 0.25 bohr, 49x25x25,
+fragments 1-3 / 4-6): delta-g_inter integral 0.0811 vs 0.0812,
+max 0.0346 vs 0.0349, correlation 0.99966; delta-g_total integral
+1.708 vs 1.720, correlation 0.99992; sign(lambda2)rho the same to the
+digits of the cube file. More molecules are in `tests/README.md`.

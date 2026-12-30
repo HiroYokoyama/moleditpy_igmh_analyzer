@@ -241,6 +241,8 @@ class IgmhDialog(QDialog):
         self.path = ""
         self._digest = None  # of the file content that self.wfn was read from
         self.grid = None
+        self._grid_status = ""
+        self._electron_note = ""
         self._molecule = None
         self._molecule_actors = {}
         self._overlay_actors = {_OVERLAY}
@@ -575,6 +577,8 @@ class IgmhDialog(QDialog):
                 f" Warning: core density is missing (ECP) for {names}; "
                 "delta-g and sign(lambda2)rho use the valence density only."
             )
+        note = igmh.missing_electrons_note(wfn)
+        self._electron_note = f" Warning: {note}" if note else ""
         self.file_label.setText(
             f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
             f"{wfn.all_electrons:g} electrons)"
@@ -588,7 +592,9 @@ class IgmhDialog(QDialog):
         self._update_fragment_summary()
         self.show_molecule(expected)
         self.status.setText(
-            "Verify fragments and press Calculate IGMH Grid." + ecp_note
+            "Verify fragments and press Calculate IGMH Grid."
+            + ecp_note
+            + self._electron_note
         )
         return True
 
@@ -688,7 +694,7 @@ class IgmhDialog(QDialog):
         if self.load_file(self.path):
             self.status.setText(
                 "The file was rewritten with another geometry and was read again. "
-                "Verify fragments and press Calculate IGMH Grid."
+                "Verify fragments and press Calculate IGMH Grid." + self._electron_note
             )
         return False
 
@@ -798,9 +804,9 @@ class IgmhDialog(QDialog):
         self.export_button.setEnabled(True)
         self.cube_button.setEnabled(True)
         nx, ny, nz = grid.shape
-        self.status.setText(
+        self._grid_status = (
             f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
-            f"{len(grid.fragments)} fragment(s))."
+            f"{len(grid.fragments)} fragment(s)).{self._electron_note}"
         )
         self.draw()
         self.context.mark_project_modified()
@@ -866,6 +872,8 @@ class IgmhDialog(QDialog):
                 pass
 
     def draw(self):
+        if self.grid is not None:
+            self.status.setText(self._grid_status)
         plotter = self.context.plotter
         if plotter is None:
             return
@@ -894,6 +902,13 @@ class IgmhDialog(QDialog):
                 render=False,
             )
             self._overlay_actors = (set(plotter.actors) - before) | {_OVERLAY}
+        else:
+            top = float(igmh.field_array(self.grid, self.settings["quantity"]).max())
+            self.status.setText(
+                f"{self._grid_status} No δg surface at the isovalue "
+                f"{self.settings['isovalue']:.4f} a.u.; the largest value on the "
+                f"grid is {top:.4g} a.u."
+            )
         plotter.render()
 
     def open_scatter(self):

@@ -52,16 +52,14 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   refitted without PySCF; see `scripts/generate_free_atom_densities.py`.
   For superheavy elements (Z > 103) a documented two-shell Slater-type
   fallback is used.
-- Validation against Multiwfn 2026.12.26 binary output for the water
-  dimer test fixture (same grid, fragments 1-3 / 4-6): δg_inter
-  integral 0.0809 vs 0.0812, max 0.0345 vs 0.0349, correlation
-  0.99991; δg_total integral 1.718 vs 1.720, correlation 0.99999;
-  sign(λ₂)ρ agrees exactly.
-- Validation for transition metals and actinides: ten common complexes
-  (among them ferrocene, Ni(CO)₄, [Mn(H₂O)₆]²⁺ and OsO₄), metal against ligands on the
-  grid of Multiwfn 3.8(dev). The δg_inter integrals differ by 0.2–1.9 %,
-  with correlations of 0.9992 or better. The tests repeat this comparison
-  on a part of the grid. See tests/README.md.
+- Validation: δg_inter, δg_intra, δg_total and sign(λ₂)ρ were compared with Multiwfn 3.8(dev),
+  update of 8 December 2024, on its own grids: 17 wavefunctions of ORCA, Gaussian, GAMESS and PySCF
+  (water dimer, benzene, radicals, MP2, ECP with and without core density, up to seven fragments),
+  ten metal complexes and 35 common compounds from KCl to UF₆. The integrals of δg_inter differ by
+  up to 2.7 % (Li₂), with correlations of 0.995 or better; the atom-pair terms and Hirshfeld charges were
+  compared too, the latter with differences up to 0.065 e (LaCl₃). Most of the deviation comes from
+  the analytic fit of the free-atom densities; sign(λ₂)ρ, which does not use them, agrees to the
+  digits of the cube files. See [tests/README.md](tests/README.md).
 - Atomic δg_inter contributions are split at each grid point in two steps.
   δg_inter is first shared among the pairs of fragments in proportion to
   |∇ρ_A| + |∇ρ_B| − |∇ρ_A + ∇ρ_B|. The share of each pair is then divided
