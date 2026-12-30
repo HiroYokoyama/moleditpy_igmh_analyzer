@@ -1,11 +1,13 @@
 """The sample outputs must not say who ran them, or where."""
 
+import gzip
 import os
 import re
 
 import pytest
 
 FOLDER = os.path.join(os.path.dirname(__file__), "sample_outputs")
+COMPLEXES = os.path.join(os.path.dirname(__file__), "metal_complexes")
 FORBIDDEN = {
     "Windows path": r"[A-Za-z]:\\[A-Za-z0-9_.]",
     "Unix path": r"/(?:home|Users|mnt|scratch|work|tmp)/",
@@ -17,9 +19,14 @@ FORBIDDEN = {
 }
 
 
-@pytest.mark.parametrize("name", sorted(os.listdir(FOLDER)))
-def test_no_identifying_text(name):
-    with open(os.path.join(FOLDER, name), encoding="utf-8") as handle:
+@pytest.mark.parametrize(
+    "path",
+    [os.path.join(d, n) for d in (FOLDER, COMPLEXES) for n in sorted(os.listdir(d))],
+    ids=os.path.basename,
+)
+def test_no_identifying_text(path):
+    opened = gzip.open if path.endswith(".gz") else open
+    with opened(path, "rt", encoding="utf-8") as handle:
         text = handle.read()
     for label, pattern in FORBIDDEN.items():
         assert re.search(pattern, text, re.MULTILINE) is None, label
