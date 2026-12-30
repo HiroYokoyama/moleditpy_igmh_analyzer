@@ -856,3 +856,29 @@ def test_window_says_that_the_isovalue_gives_no_surface(context, qapp):
     assert "igmh_surface" in context.plotter.actors
     assert "No δg surface" not in window.status.text()
     window.close()
+
+
+def test_window_warns_of_missing_orbitals(context, qapp, monkeypatch):
+    from igmh_analyzer import gui
+
+    def read_without_an_orbital(path):
+        wfn = read(path)
+        wfn.occupations[-1] = 1.63
+        return wfn
+
+    read = gui.read_wfn
+    monkeypatch.setattr(gui, "read_wfn", read_without_an_orbital)
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    assert "The orbitals hold 19.63 electrons" in window.status.text()
+    assert "Verify fragments" in window.status.text()
+
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert "Done:" in window.status.text()
+    assert "The orbitals hold 19.63 electrons" in window.status.text()
+    window.close()

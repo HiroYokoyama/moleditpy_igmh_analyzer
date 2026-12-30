@@ -242,6 +242,7 @@ class IgmhDialog(QDialog):
         self._digest = None  # of the file content that self.wfn was read from
         self.grid = None
         self._grid_status = ""
+        self._electron_note = ""
         self._molecule = None
         self._molecule_actors = {}
         self._overlay_actors = {_OVERLAY}
@@ -576,6 +577,8 @@ class IgmhDialog(QDialog):
                 f" Warning: core density is missing (ECP) for {names}; "
                 "delta-g and sign(lambda2)rho use the valence density only."
             )
+        note = igmh.missing_electrons_note(wfn)
+        self._electron_note = f" Warning: {note}" if note else ""
         self.file_label.setText(
             f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
             f"{wfn.all_electrons:g} electrons)"
@@ -589,7 +592,9 @@ class IgmhDialog(QDialog):
         self._update_fragment_summary()
         self.show_molecule(expected)
         self.status.setText(
-            "Verify fragments and press Calculate IGMH Grid." + ecp_note
+            "Verify fragments and press Calculate IGMH Grid."
+            + ecp_note
+            + self._electron_note
         )
         return True
 
@@ -689,7 +694,7 @@ class IgmhDialog(QDialog):
         if self.load_file(self.path):
             self.status.setText(
                 "The file was rewritten with another geometry and was read again. "
-                "Verify fragments and press Calculate IGMH Grid."
+                "Verify fragments and press Calculate IGMH Grid." + self._electron_note
             )
         return False
 
@@ -801,7 +806,7 @@ class IgmhDialog(QDialog):
         nx, ny, nz = grid.shape
         self._grid_status = (
             f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
-            f"{len(grid.fragments)} fragment(s))."
+            f"{len(grid.fragments)} fragment(s)).{self._electron_note}"
         )
         self.draw()
         self.context.mark_project_modified()

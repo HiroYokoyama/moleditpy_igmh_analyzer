@@ -85,6 +85,35 @@ def validate_wavefunction(wfn):
     return wfn
 
 
+#: Largest deviation of the number of electrons from the expected one.
+_ELECTRON_TOLERANCE = 0.05
+
+
+def missing_electrons_note(wfn):
+    """Say that the orbitals lack electrons, or return "".
+
+    orca_2aim leaves out occupied natural orbitals of a CASSCF singlet, for example.
+    """
+    held = wfn.electrons
+    if wfn.alpha_electrons is not None and wfn.beta_electrons is not None:
+        stated = wfn.alpha_electrons + wfn.beta_electrons
+        # With an ECP, the stated number can include the replaced core electrons.
+        if min(abs(stated - held), abs(stated - wfn.all_electrons)) > (
+            _ELECTRON_TOLERANCE
+        ):
+            return (
+                f"The orbitals hold {held:.2f} electrons, but the file states "
+                f"{stated:g}: occupied orbitals may be missing, so the density and "
+                "delta-g may be wrong."
+            )
+    if abs(held - round(held)) > _ELECTRON_TOLERANCE:
+        return (
+            f"The orbitals hold {held:.2f} electrons, not a whole number: occupied "
+            "orbitals may be missing, so the density and delta-g may be wrong."
+        )
+    return ""
+
+
 _CHUNK = 2048
 _THREADS = min(4, max(1, os.cpu_count() or 1))
 #: Covalent radii in bohr for automatic fragment splitting (Cordero et al.,

@@ -846,3 +846,19 @@ def test_isosurface_mesh_rejects_nonfinite_isovalue():
     for bad in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValueError, match="finite"):
             igmh.isosurface_mesh(grid, "dg_inter", isovalue=bad)
+
+
+def test_missing_orbitals_are_reported():
+    """orca_2aim leaves out occupied natural orbitals of a CASSCF singlet."""
+    for name in sorted(os.listdir(FOLDER)):
+        if name.endswith((".wfn", ".wfx")):
+            wfn = read_wfn(os.path.join(FOLDER, name))
+            assert igmh.missing_electrons_note(wfn) == "", name
+
+    wfn = read_wfn(os.path.join(FOLDER, "h2o_631gd.wfn"))
+    wfn.occupations[-1] = 1.63  # the correlating orbital with 0.37 is missing
+    assert "9.63 electrons, not a whole number" in igmh.missing_electrons_note(wfn)
+    wfn.alpha_electrons = wfn.beta_electrons = 5.0  # as in a .wfx
+    assert "9.63 electrons, but the file states 10" in igmh.missing_electrons_note(wfn)
+    wfn.occupations[-1] = 1.0  # a whole number, but not the stated one
+    assert "9.00 electrons, but the file states 10" in igmh.missing_electrons_note(wfn)
