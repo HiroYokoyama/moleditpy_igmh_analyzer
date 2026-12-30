@@ -357,9 +357,18 @@ def test_slightly_negative_natural_occupations_are_used_unchanged():
         assert not getattr(grid, name).any()
     assert not grid.atom_dg_inter.any()
 
-    wfn.occupations[-1] = -0.11
+    wfn.occupations[-1] = -0.51
     with pytest.raises(ValueError, match="negative orbital occupation"):
         igmh.validate_wavefunction(wfn)
+
+
+def test_occupations_of_a_spin_contaminated_density_are_accepted_with_a_note():
+    # UMP2 of the pyridine cation reaches -0.25 with a whole number of electrons.
+    wfn = load("h2o_mp2.wfn")
+    assert igmh.missing_electrons_note(wfn) == ""
+    wfn.occupations[[0, -1]] += (0.25, -0.25)
+    assert igmh.validate_wavefunction(wfn) is wfn
+    assert "occupation of -0.25" in igmh.missing_electrons_note(wfn)
 
 
 def test_grid_point_cap_and_wavefunction_validation():

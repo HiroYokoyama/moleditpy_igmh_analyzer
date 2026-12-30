@@ -55,7 +55,7 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 - Validation: δg_inter, δg_intra, δg_total and sign(λ₂)ρ were compared with Multiwfn 3.8(dev),
   update of 8 December 2024, on its own grids: 17 wavefunctions of ORCA, Gaussian, GAMESS and PySCF
   (water dimer, benzene, radicals, MP2, ECP with and without core density, up to seven fragments),
-  ten metal complexes and 35 common compounds from KCl to UF₆. The integrals of δg_inter differ by
+  ten metal complexes, 35 common compounds from KCl to UF₆ and four f-block compounds with core potentials. The integrals of δg_inter differ by
   less than 0.4 %, with correlations of 0.9998 or better; the atom-pair
   terms and Hirshfeld charges were compared too, the latter with differences up to 0.012 e (ThCl₄).
   For Ce and Th the difference comes from the electron configuration of the free atom.

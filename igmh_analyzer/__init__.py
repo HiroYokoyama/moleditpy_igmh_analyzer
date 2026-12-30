@@ -5,7 +5,7 @@ import ntpath
 import os
 
 PLUGIN_NAME = "IGMH Analyzer"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Independent Gradient Model based on Hirshfeld partition (IGMH) analysis of "
