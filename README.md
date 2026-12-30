@@ -45,7 +45,9 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   transition metals: UHF/ANO-RCC in place of the unavailable UGBS;
   lanthanides 57–71 and actinides 89–103: UB3LYP/SARC-DKH, with U and Np
   at ROHF/SARC-DKH; scalar relativistic SFX2C-1e for Z > 18 in place of
-  DKH2), each integrating to exactly Z electrons. The raw radial densities
+  DKH2), each integrating to exactly Z electrons. Mn, Fe, Co, Ni, Y, Tc,
+  Re, Os, Ir and Np are calculated with the occupations of their ground
+  states. The raw radial densities
   are stored in `scripts/free_atom_radial_densities.npz` and can be
   refitted without PySCF; see `scripts/generate_free_atom_densities.py`.
   For superheavy elements (Z > 103) a documented two-shell Slater-type
@@ -56,10 +58,13 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   0.99991; δg_total integral 1.718 vs 1.720, correlation 0.99999;
   sign(λ₂)ρ agrees exactly. See tests/README.md.
 
-- Atomic δg_inter contributions use this plugin's allocation rule (fragment
-  share of fragment-gradient magnitude, then |∇ρ_i^H| share within the
-  fragment), not the atom-pair indices of Lu & Chen; they sum to the
-  integrated δg_inter.
+- Atomic δg_inter contributions are split at each grid point in two steps.
+  δg_inter is first shared among the pairs of fragments in proportion to
+  |∇ρ_A| + |∇ρ_B| − |∇ρ_A + ∇ρ_B|. The share of each pair is then divided
+  equally between its two fragments, and among the atoms of each in proportion
+  to the atom-pair terms |∇ρᵢᴴ| + |∇ρⱼᴴ| − |∇ρᵢᴴ + ∇ρⱼᴴ| of Lu & Chen, summed
+  over the atoms j of the other fragment. The contributions sum to the
+  integrated δg_inter; they are not the atom-pair indices themselves.
 - Atoms left out of every fragment contribute nothing, and with such partial
   coverage δg_intra is only the remainder max(δg_total − δg_inter, 0), not a
   within-fragment δg. A single fragment gives δg_inter = 0 by definition.
