@@ -17,9 +17,12 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 2D δg vs. sign(λ₂)ρ scatter diagrams, and reports atomic
 δg_inter contributions.
 
-![IGMH 3D isosurface of the water dimer](https://raw.githubusercontent.com/HiroYokoyama/moleditpy_igmh_analyzer/main/img/igmh_3d.png)
+![IGMH 3D isosurface of two stacked adenine–thymine pairs](https://raw.githubusercontent.com/HiroYokoyama/moleditpy_igmh_analyzer/main/img/igmh_3d.png)
 
-![IGMH 2D scatter plot of the water dimer](https://raw.githubusercontent.com/HiroYokoyama/moleditpy_igmh_analyzer/main/img/igmh_scatter.png)
+![IGMH 2D scatter plot of two stacked adenine–thymine pairs](https://raw.githubusercontent.com/HiroYokoyama/moleditpy_igmh_analyzer/main/img/igmh_scatter.png)
+
+The pictures show [`examples/adenine_thymine_stack.wfn`](examples/adenine_thymine_stack.wfn): two stacked
+adenine–thymine pairs (methylated, 72 atoms), B3LYP-D3(BJ)/def2-SVP on an r2SCAN-3c geometry, calculated with ORCA. Enter `1-36; 37-72` as fragments to see only the stacking between the two pairs.
 
 ## Usage
 
