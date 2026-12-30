@@ -285,10 +285,13 @@ def test_write_cube_format(tmp_path):
 
 
 def test_free_atom_densities_integrate_to_z():
-    for z in range(1, 104):
-        assert z in promolecular._FREE_ATOM_TERMS, z
-        assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-9), z
-    assert promolecular._atom_params(0) == ()
+    r = np.concatenate([[0.0], np.geomspace(1e-7, 40.0, 20000)])
+    for z in range(1, 119):
+        rho, _ = promolecular.free_atom_density(z, r)
+        shell = 4 * np.pi * r**2 * rho
+        count = float(((shell[1:] + shell[:-1]) / 2 * np.diff(r)).sum())
+        assert count == pytest.approx(z, rel=0.003), z
+    assert not np.any(promolecular.free_atom_density(0, r))
 
 
 def test_dg_definitions_are_scalar_magnitude_sums():
@@ -391,13 +394,13 @@ def test_numerical_regression_points_and_full_grid():
     pts = np.array([[0.0, 0.0, 0.0], [0.5, 0.2, -0.1], [-1.0, 0.0, 0.0]], dtype=float)
     _rho, dgi, dgia, dgt, sl2, _asum = igmh.evaluate_points(wfn, pts, groups)
     assert np.allclose(
-        dgi, [0.0003978976, 0.0008432761, 0.0000174270], rtol=1e-6, atol=1e-9
+        dgi, [0.0003685276, 0.0009432548, 0.0000161975], rtol=1e-6, atol=1e-9
     )
     assert np.allclose(
-        dgia, [0.0007205419, 0.0007381309, 0.0106525180], rtol=1e-6, atol=1e-9
+        dgia, [0.0005767232, 0.0008158733, 0.0112141603], rtol=1e-6, atol=1e-9
     )
     assert np.allclose(
-        dgt, [0.0011184395, 0.0015814070, 0.0106699450], rtol=1e-6, atol=1e-9
+        dgt, [0.0009452508, 0.0017591281, 0.0112303578], rtol=1e-6, atol=1e-9
     )
     assert np.allclose(
         sl2, [-0.0232900136, -0.0325223269, -0.2906309155], rtol=1e-6, atol=1e-9
@@ -408,16 +411,16 @@ def test_numerical_regression_points_and_full_grid():
     assert grid is not None
     assert grid.shape == (30, 16, 18)
     dv = grid.spacing**3
-    assert float(grid.dg_inter.sum() * dv) == pytest.approx(0.08218262, rel=1e-6)
-    assert float(grid.dg_inter.max()) == pytest.approx(0.02442770, rel=1e-6)
-    assert float(grid.dg_intra.sum() * dv) == pytest.approx(1.62032729, rel=1e-6)
-    assert float(grid.dg_total.sum() * dv) == pytest.approx(1.70250991, rel=1e-6)
+    assert float(grid.dg_inter.sum() * dv) == pytest.approx(0.08233564, rel=1e-6)
+    assert float(grid.dg_inter.max()) == pytest.approx(0.02400358, rel=1e-6)
+    assert float(grid.dg_intra.sum() * dv) == pytest.approx(1.63169607, rel=1e-6)
+    assert float(grid.dg_total.sum() * dv) == pytest.approx(1.71403171, rel=1e-6)
     assert float(grid.sign_lambda2_rho.sum() * dv) == pytest.approx(
         -16.75038270, rel=1e-6
     )
     assert np.allclose(
         grid.atom_dg_percent,
-        [12.3392, 2.4414, 35.2194, 34.5099, 7.7374, 7.7527],
+        [12.1305, 2.4258, 35.4437, 34.4332, 7.7760, 7.7907],
         atol=1e-3,
     )
 
@@ -428,9 +431,9 @@ def test_numerical_regression_points_and_full_grid():
             0.45,
             [[0, 1, 2, 6, 7, 8], [3, 4, 5, 9, 10, 11]],
             (29, 26, 8),
-            4.10018111,
-            0.46277067,
-            8.29331264,
+            4.10458812,
+            0.44887066,
+            8.30193930,
             -10.47228639,
         ),
         (
@@ -438,9 +441,9 @@ def test_numerical_regression_points_and_full_grid():
             0.35,
             [[0], [1]],
             (10, 10, 19),
-            0.33557926,
-            0.20226018,
-            0.33557926,
+            0.33732485,
+            0.20048680,
+            0.33732485,
             -45.54712876,
         ),
     ]
@@ -466,47 +469,35 @@ def test_numerical_regression_points_and_full_grid():
         ), fname
 
 
-def test_all_103_free_atoms_positive_cusp_monotone_and_bounded_tails():
-    r_grid = np.concatenate([[0.0], np.geomspace(1e-7, 20.0, 2000)])
+def test_free_atom_densities_are_positive_and_decrease():
+    r = np.concatenate([[0.0], np.geomspace(1e-7, 40.0, 5000)])
+    for z in range(1, 119):
+        rho, slope = promolecular.free_atom_density(z, r)
+        assert (rho > 0).all(), z
+        assert (slope < 0).all(), z
+
+
+def test_free_atom_densities_are_the_calculated_ones_with_their_gradient():
+    with np.load(promolecular._DENSITIES) as table:
+        stored = {name: table[name] for name in table.files}
+    knots = stored["r"]
+    between = (knots[1:] + knots[:-1]) / 2
+    r = np.concatenate([between, knots[1:], [knots[-1] + 1.0, 25.0]])
+    h = 1e-6 * r
     for z in range(1, 104):
-        terms = promolecular._FREE_ATOM_TERMS[z]
-        assert max(zt for _, _, zt in terms) <= 1.5 + 1e-12, z
-        val = np.zeros_like(r_grid)
-        dval = np.zeros_like(r_grid)
-        for power, coeff, zeta in terms:
-            e = coeff * np.exp(-r_grid / zeta)
-            if power == 0:
-                val += e
-                dval -= e / zeta
-            else:
-                val += e * r_grid**2
-                dval += e * (2.0 * r_grid - r_grid**2 / zeta)
-        assert val[0] > 0.0, f"Z={z} has non-positive nuclear density {val[0]}"
-        assert np.all(dval[1:] <= 0.0), (
-            f"Z={z} has positive radial derivative {dval[1:].max()}"
-        )
-
-    npz_path = os.path.join(
-        os.path.dirname(__file__), "..", "scripts", "free_atom_radial_densities.npz"
-    )
-    if os.path.isfile(npz_path):
-        raw = np.load(npz_path)
-        rs = raw["r"]
-        idx12 = int(np.argmin(np.abs(rs - 12.0)))
-        r12 = float(rs[idx12])
-        for z in (12, 29, 41, 46, 75):
-            fit_val = sum(
-                c * (1.0 if p == 0 else r12**2) * np.exp(-r12 / zt)
-                for p, c, zt in promolecular._FREE_ATOM_TERMS[z]
-            )
-            ratio = fit_val / float(raw[f"rho_Z{z}"][idx12])
-            assert 0.5 <= ratio <= 2.0, (z, ratio)
+        rho, _ = promolecular.free_atom_density(z, knots)
+        assert rho == pytest.approx(stored[f"rho_Z{z}"], rel=1e-12), z
+        _, slope = promolecular.free_atom_density(z, r)
+        above, _ = promolecular.free_atom_density(z, r + h)
+        below, _ = promolecular.free_atom_density(z, r - h)
+        assert slope == pytest.approx((above - below) / (2 * h), rel=1e-4), z
 
 
-def test_transition_metal_densities_are_those_of_the_ground_states():
-    # Electrons beyond 4 bohr of d^k s^2 (Np: f^4 d^1 s^2) atoms, from SCF
-    # calculations with these occupations. An excited d^(k+1) s^1 state has
-    # 17-32 % fewer, the s^2 p^1 state of Y 27 % more.
+def test_metal_densities_are_those_of_the_ground_states():
+    # Electrons beyond 4 bohr of d^k s^2 atoms (Ce: f^1 d^1 s^2, Np: f^4 d^1 s^2),
+    # from SCF calculations with these occupations. An excited d^(k+1) s^1 state has
+    # 17-32 % fewer, the s^2 p^1 state of Y 27 % more, and the mixed states of Ce, Hf
+    # and W 1-5 % fewer.
     outer = {
         25: 0.5494,
         26: 0.4840,
@@ -514,41 +505,22 @@ def test_transition_metal_densities_are_those_of_the_ground_states():
         28: 0.3850,
         39: 1.1123,
         43: 0.7010,
+        58: 1.2969,
+        72: 0.8812,
+        74: 0.6912,
         75: 0.6206,
         76: 0.5384,
         77: 0.4688,
         93: 1.2886,
     }
-    raw = np.load(
-        os.path.join(
-            os.path.dirname(__file__),
-            "..",
-            "scripts",
-            "free_atom_radial_densities.npz",
-        )
-    )
-    r = raw["r"]
     fine = np.linspace(4.0, 40.0, 7201)
     for z, expected in outer.items():
-        terms = promolecular._FREE_ATOM_TERMS[z]
-
-        def fitted(x, terms=terms):
-            return sum(c * x**p * np.exp(-x / zeta) for p, c, zeta in terms)
-
-        assert promolecular.free_atom_integral(z) == pytest.approx(z, rel=1e-8)
-        assert fitted(np.array([0.0]))[0] > 0
-        assert (np.diff(fitted(np.geomspace(1e-7, 30.0, 5000))) < 0).all()
-        shell = 4 * np.pi * fine**2 * fitted(fine)
+        shell = 4 * np.pi * fine**2 * promolecular.free_atom_density(z, fine)[0]
         count = float(((shell[1:] + shell[:-1]) / 2 * np.diff(fine)).sum())
-        assert count == pytest.approx(expected, rel=0.04), z
-        used = (r > 1) & (r < 8)
-        limit = 0.15 if z == 39 else 0.06
-        error = np.abs(fitted(r[used]) / raw[f"rho_Z{z}"][used] - 1)
-        assert error.max() < limit, z
+        assert count == pytest.approx(expected, rel=0.005), z
 
 
 def test_generator_fixes_the_occupations_of_the_ground_states():
-    pytest.importorskip("scipy")
     import importlib.util
 
     path = os.path.join(
@@ -557,7 +529,9 @@ def test_generator_fixes_the_occupations_of_the_ground_states():
     spec = importlib.util.spec_from_file_location("free_atom_generator", path)
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
-    assert set(generator.GROUND_STATES) == {25, 26, 27, 28, 39, 43, 75, 76, 77, 93}
+    assert set(generator.GROUND_STATES) == {
+        *(25, 26, 27, 28, 39, 43, 58, 72, 74, 75, 76, 77, 93)
+    }
     for z in generator.GROUND_STATES:
         occupations = generator.ground_state_occupations(z)
         assert sum(a + b for a, b in occupations.values()) == z
@@ -592,7 +566,7 @@ def test_hi_lanl2dz_no_nuclear_dg_explosion():
     grid = igmh.compute_grid(wfn, [[0], [1]], spacing=0.16, margin=1.6)
     assert grid is not None
     assert grid.dg_inter.max() < 1.0
-    assert grid.dg_inter.max() == pytest.approx(0.21738, rel=1e-3)
+    assert grid.dg_inter.max() == pytest.approx(0.21527, rel=1e-3)
     assert np.allclose(grid.atom_dg_percent, [50.0, 50.0], atol=1e-9)
 
     mesh = igmh.isosurface_mesh(grid, "dg_inter", isovalue=0.005, smooth=False)
