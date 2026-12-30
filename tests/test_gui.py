@@ -1,5 +1,6 @@
 """Headless GUI and host-integration tests for the IGMH Analyzer plugin."""
 
+import json
 import os
 from unittest.mock import MagicMock
 
@@ -142,11 +143,6 @@ def test_open_fragments_calculate_and_roundtrip(context, qapp):
     assert window.table.rowCount() == 6
     assert window.cube_button.isEnabled()
 
-    # Scalar bar actor must not trigger a host redraw loop
-    assert not window.host_has_redrawn()
-    window.follow_host()
-    assert not window.host_has_redrawn()
-
     window.open_scatter()
     assert window._scatter is not None and window._scatter.isVisible()
 
@@ -161,17 +157,28 @@ def test_open_fragments_calculate_and_roundtrip(context, qapp):
     window.close()
 
 
-def test_zero_actor_host_tracking(context, qapp):
-    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
-    window = context.windows[plugin.WINDOW_ID]
-    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+def test_only_a_missing_surface_is_drawn_again(context, qapp, monkeypatch):
+    """The new actors of another analyzer are no redraw by the host."""
+    window = _calculated(context, qapp)
+    drawn = []
+    draw = window.draw
+    monkeypatch.setattr(window, "draw", lambda: (drawn.append(1), draw()))
+    for k in range(3):  # another analyzer that always draws anew
+        context.plotter.actors["fukui_surface"] = pv.Actor()
+        context.plotter.actors[f"qtaim_{k}"] = pv.Actor()
+        window.follow_host()
+    assert drawn == []
 
-    # Simulate 0 host actors at tracking time, then host draws an actor
-    context.plotter.actors.clear()
-    window.note_molecule_actors()
-    assert not window.host_has_redrawn()
-    context.plotter.actors["atoms"] = pv.Actor()
-    assert window.host_has_redrawn()
+    context.draw_molecule_3d(context.current_molecule)  # empties the plotter
+    window.follow_host()
+    window.follow_host()
+    assert drawn == [1] and "igmh_surface" in context.plotter.actors
+
+    for patch in ({"isovalue": 0.5}, {"isovalue": 0.005, "show_surface": False}):
+        window.change_settings(patch)  # nothing to draw
+        drawn.clear()
+        window.follow_host()
+        assert drawn == []
     window.close()
 
 
@@ -881,4 +888,373 @@ def test_window_warns_of_missing_orbitals(context, qapp, monkeypatch):
     qapp.processEvents()
     assert "Done:" in window.status.text()
     assert "The orbitals hold 19.63 electrons" in window.status.text()
+    window.close()
+
+
+MENU = "Analysis/Wavefunction/IGMH Analyzer..."
+
+
+def _opened(context, name="water_dimer.wfn"):
+    context.menus[MENU]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, name))
+    window.spacing_spin.setValue(0.5)
+    window.margin_spin.setValue(1.5)
+    return window
+
+
+def _finish(window, qapp):
+    window.start_calculation()
+    assert window._worker.wait(30000)
+    qapp.processEvents()
+
+
+def _calculated(context, qapp):
+    window = _opened(context)
+    _finish(window, qapp)
+    assert "igmh_surface" in context.plotter.actors
+    return window
+
+
+def _copy(target, name="water_dimer.wfn"):
+    with open(os.path.join(FOLDER, name), encoding="utf-8") as handle:
+        target.write_text(handle.read(), encoding="utf-8")
+    return target
+
+
+class FakeHost:
+    """The parts of the main window that a new document needs, with its undo rules."""
+
+    def __init__(self, context):
+        self.context, self.is_xyz_derived = context, False
+        self.undo_stack, self.redo_stack = [None], []
+        self.has_unsaved_changes, self.asked, self.titles = False, 0, 0
+        self.edit_actions_manager = self.state_manager = self
+        self.answer = True
+
+    def check_unsaved_changes(self):
+        self.asked += 1
+        return self.answer
+
+    def clear_all(self, skip_check=False):
+        self.context._current_molecule = None
+        self.undo_stack, self.redo_stack = [None], []
+        self.context.project = None
+        for reset in self.context.resets:
+            reset()
+
+    def reset_history(self):
+        self.undo_stack, self.redo_stack = [self.context.current_molecule], []
+        self.has_unsaved_changes = True
+
+    def set_has_unsaved_changes(self, value):
+        self.has_unsaved_changes = value
+
+    def update_window_title(self):
+        self.titles += 1
+
+
+def _with_host(context, monkeypatch):
+    host = FakeHost(context)
+    window = _opened(context)  # a FakeHost is no parent for it
+    monkeypatch.setattr(context, "get_main_window", lambda: host)
+    return host, window
+
+
+def test_undo_after_opening_keeps_the_molecule(context, qapp, monkeypatch):
+    host, window = _with_host(context, monkeypatch)
+    assert window.load_file(os.path.join(FOLDER, "benzene.wfn"))
+    assert host.undo_stack == [context.current_molecule]
+    assert context.current_molecule.GetNumAtoms() == 12
+    assert not host.has_unsaved_changes and host.titles == 1
+    window.close()
+
+
+def test_menu_loads_the_file_the_host_shows_now(context, qapp, monkeypatch, tmp_path):
+    """Another functional or charge: the same nuclei in another file."""
+    host, window = _with_host(context, monkeypatch)
+    _finish(window, qapp)
+    grid = window.grid
+    window.frag_edit.setText("1-3;4-6")
+
+    other = _copy(tmp_path / "other.wfn")
+    shown = context.current_molecule
+    context.project = str(other)
+    window.follow_host()
+    assert "igmh_surface" not in context.plotter.actors
+    assert "now shows other.wfn" in window.status.text()
+    assert "still holds water_dimer.wfn" in window.status.text()
+    assert window.grid is grid and context.save() == {}
+    window.start_calculation()
+    assert window._worker is None
+
+    # Saved as a project, the document is still that of the other file.
+    context.project = str(tmp_path / "work.pmeprj")
+    window.follow_host()
+    assert "igmh_surface" not in context.plotter.actors
+
+    context.project = str(other)
+    host.has_unsaved_changes = True
+    context.menus[MENU]()
+    assert context.windows[plugin.WINDOW_ID] is window
+    assert window.path == str(other) and window.grid is None
+    assert window.frag_edit.text() == "1-3;4-6"  # typed for the same atoms
+    assert context.current_molecule is shown and host.asked == 0
+    assert host.undo_stack == [shown] and host.has_unsaved_changes
+
+    # Steps the user can undo are not lost.
+    host.undo_stack = [None, shown]
+    context.project = str(_copy(tmp_path / "third.wfn"))
+    context.menus[MENU]()
+    assert window.path == context.project and host.undo_stack == [None, shown]
+    window.close()
+
+
+def test_saving_the_project_does_not_hide_the_surface(context, qapp, tmp_path):
+    window = _calculated(context, qapp)
+    for name in ("one.pmeprj", "two.pmeprj"):
+        context.project = str(tmp_path / name)
+        window.follow_host()
+        assert "igmh_surface" in context.plotter.actors
+        assert context.save()["wfn"] == window.path
+    window.close()
+
+
+def test_moved_atoms_hide_the_surface_until_undo(context, qapp):
+    window = _calculated(context, qapp)
+    before, grid = context.current_molecule, window.grid
+    moved = Chem.Mol(before)
+    moved.GetConformer().SetAtomPosition(1, (3.0, 0.0, 0.0))
+    context.current_molecule = moved
+    window.follow_host()
+    assert "igmh_surface" not in context.plotter.actors
+    assert "Undo brings it back" in window.status.text()
+    assert context.save() == {}
+    window.start_calculation()
+    assert window._worker is None
+
+    context.current_molecule = before
+    window.follow_host()
+    assert window.grid is grid and "igmh_surface" in context.plotter.actors
+    assert "Done" in window.status.text()
+    window.close()
+
+
+def test_stop_worker_does_not_wait_for_ever(context, qapp):
+    from igmh_analyzer import workers
+
+    window = _opened(context)
+    worker = MagicMock()
+    worker.wait.return_value = False
+    worker.isRunning.return_value = True
+    window._worker = worker
+    window._stop_worker()
+    worker.wait.assert_called_once_with(5000)
+    worker.setParent.assert_called_once_with(None)
+    worker.deleteLater.assert_not_called()
+    assert worker in workers._DETACHED_WORKERS and window._worker is None
+    for call in worker.finished.connect.call_args_list:
+        call.args[0]()
+    assert worker not in workers._DETACHED_WORKERS
+    window.close()
+
+
+def test_same_fragments_keep_the_results(context, qapp):
+    window = _calculated(context, qapp)
+    grid = window.grid
+    for text in ("1-3; 4-6 ", "1,2,3;4-6", "1-3; 4-6;"):
+        window.frag_edit.setText(text)
+        assert window.grid is grid
+    for text in ("1-3; 4-5", "1-3; 4-"):
+        window.grid = grid
+        window.frag_edit.setText(text)
+        assert window.grid is None
+    window.close()
+
+
+def test_edits_mark_the_project_but_opening_does_not(context, qapp):
+    from PySide6.QtTest import QTest
+
+    window = _opened(context)
+    state = json.loads(json.dumps(context.save()))
+    state["options"].update(isovalue=0.02, opacity=0.4, grid_spacing=0.45)
+    state["fragments"] = "1,2; 3; 4-6"
+    context.modified = 0
+    assert window.restore(state["wfn"], state["fragments"], state["options"])
+    assert context.modified == 0
+
+    steps = (
+        lambda: QTest.keyClicks(window.frag_edit, " "),
+        window.auto_frag_button.click,
+        lambda: window.iso_spin.setValue(0.01),
+        lambda: window.margin_spin.setValue(2.5),
+    )
+    for count, step in enumerate(steps, 1):
+        step()
+        assert context.modified == count
+    window.change_settings({"isovalue": 0.01})  # as it was
+    window.change_settings({"scatter_y_max": 0.2})  # not part of a project
+    window.auto_frag_button.click()
+    assert context.modified == len(steps)
+    window.close()
+
+
+def test_project_options_do_not_become_the_defaults(context, qapp):
+    window = _opened(context)
+    state = json.loads(json.dumps(context.save()))
+    state["options"].update(isovalue=0.02, colormap="viridis", grid_spacing=0.45)
+    state["options"].update(color_min=0.06, color_max=0.2)
+    assert window.restore(state["wfn"], state["fragments"], state["options"])
+    _finish(window, qapp)
+    window.opacity_spin.setValue(0.4)
+    saved = settings_mod.load_settings()
+    assert saved["opacity"] == 0.4
+    for key in ("isovalue", "colormap", "grid_spacing", "color_min", "color_max"):
+        assert saved[key] == settings_mod.DEFAULTS[key]
+    window.cmin_spin.setValue(0.07)  # both ends belong together
+    saved = settings_mod.load_settings()
+    assert (saved["color_min"], saved["color_max"]) == (0.07, 0.2)
+    window.close()
+
+
+def test_surface_colour_can_be_exported(context, qapp, tmp_path, monkeypatch):
+    window = _calculated(context, qapp)
+    offered = []
+
+    def dialog(_parent, _title, name, _filters):
+        offered.append(name)
+        return str(tmp_path / name), ""
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName", dialog)
+    for action in window.cube_button.menu().actions():
+        action.trigger()
+    assert offered == ["igmh_dg_inter.cube", "igmh_sign_lambda2_rho.cube"]
+    lines = (tmp_path / offered[1]).read_text(encoding="utf-8").splitlines()
+    values = np.array(" ".join(lines[6 + 6 :]).split(), dtype=float)
+    assert values == pytest.approx(window.grid.sign_lambda2_rho.ravel(), rel=1e-5)
+    window.close()
+
+
+def test_failed_drawing_is_reported(context, qapp, monkeypatch):
+    from igmh_analyzer import igmh
+
+    window = _calculated(context, qapp)
+
+    def fail(*_args, **_kwargs):
+        raise MemoryError("Unable to allocate")
+
+    monkeypatch.setattr(igmh, "isosurface_mesh", fail)
+    window.change_settings({"isovalue": 0.02})
+    assert "could not be drawn: Unable to allocate" in window.status.text()
+    window.close()
+
+
+def test_rewritten_file_that_is_not_read_is_mentioned(
+    context, qapp, tmp_path, monkeypatch
+):
+    host, window = _with_host(context, monkeypatch)
+    path = _copy(tmp_path / "w.wfn")
+    assert window.load_file(str(path))
+    _copy(path, "benzene.wfn")
+    host.answer = False  # Cancel in the question about unsaved changes
+    window.start_calculation()
+    assert window._worker is None
+    assert "was not read again" in window.status.text()
+    window.close()
+
+
+def _open_project(context, qapp, state):
+    context.load(state)
+    for _ in range(3):
+        qapp.processEvents()
+
+
+def test_project_without_its_file_loses_nothing(context, qapp, tmp_path):
+    path = _copy(tmp_path / "w.wfn")
+    window = _opened(context)
+    assert window.load_file(str(path))
+    window.frag_edit.setText("1,2; 3; 4-6")
+    state = json.loads(json.dumps(context.save()))
+    window.close()
+    path.unlink()
+
+    molecule = context.current_molecule
+    context.project = str(tmp_path / "p.pmeprj")
+    _open_project(context, qapp, state)
+    assert "was not found" in context.messages[-1]
+    assert context.save() == state
+    context._current_molecule = Chem.MolFromSmiles("C")  # another document
+    assert context.save() == {}
+    context._current_molecule = molecule
+    for reset in context.resets:
+        reset()
+    assert context.save() == {}
+
+
+def test_copied_project_reads_the_file_beside_it(context, qapp, tmp_path):
+    for name in ("old", "new"):
+        (tmp_path / name).mkdir()
+        _copy(tmp_path / name / "w.wfn")
+    window = _opened(context)
+    assert window.load_file(str(tmp_path / "old" / "w.wfn"))
+    state = json.loads(json.dumps(context.save()))
+    context.project = str(tmp_path / "new" / "p.pmeprj")
+    _open_project(context, qapp, state)
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.path == str(tmp_path / "new" / "w.wfn")
+    window.close()
+
+
+def test_closed_window_releases_the_results(context, qapp):
+    for close in ("close", "reject"):
+        window = _calculated(context, qapp)
+        getattr(window, close)()
+        assert window.grid is None and window.wfn is None
+
+
+def test_scatter_csv_names_its_limits(context, qapp, tmp_path, monkeypatch):
+    window = _calculated(context, qapp)
+    window.open_scatter()
+    path = tmp_path / "s.csv"
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getSaveFileName", lambda *a: (str(path), "")
+    )
+    window._scatter.export_csv()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    rows = len(lines) - 4
+    assert 0 < rows < window.grid.n_points
+    assert lines[2] == (
+        f"# {rows} of {window.grid.n_points} grid points, cut at the limits of the "
+        "plot: sign_lambda2_rho -0.05 to 0.05, dg_inter above 0 up to 0.1 a.u."
+    )
+    window.close()
+
+
+def test_scatter_title_shows_any_file_name(context, qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from igmh_analyzer import scatter_window
+
+    window = _opened(context)
+    assert window.load_file(str(_copy(tmp_path / "a$b^$c.wfn")))
+    _finish(window, qapp)
+    window.open_scatter()
+    window._scatter.canvas.draw()  # no formula
+    assert "a$b^$c.wfn" in window._scatter.figure.axes[0].get_title()
+    window.close()
+
+    fonts = [SimpleNamespace(name="DejaVu Sans"), SimpleNamespace(name="Meiryo")]
+    monkeypatch.setattr(scatter_window.fontManager, "ttflist", fonts)
+    assert scatter_window.title_fonts("IGMH — a.wfn") == ["sans-serif"]
+    assert scatter_window.title_fonts("IGMH — 水.wfn") == ["sans-serif", "Meiryo"]
+
+
+def test_summary_names_metals_taken_as_ions(context, qapp, monkeypatch):
+    window = _opened(context)
+    monkeypatch.setattr(window.wfn, "symbols", ["Na", "H", "H", "O", "H", "H"])
+    monkeypatch.setattr(window.wfn, "charges", np.array([11.0, 1, 1, 8, 1, 1]))
+    window.frag_edit.setText("1; 2-6")
+    assert "Na1: taken as ion(s)" in window.frag_summary.text()
+    window.frag_edit.setText("1-3; 4-6")
+    assert "ion" not in window.frag_summary.text()
     window.close()

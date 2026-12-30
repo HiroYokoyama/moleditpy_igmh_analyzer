@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from igmh_analyzer import igmh, promolecular, settings
-from igmh_analyzer.wavefunction import parse_wfn, parse_wfx, read_wfn
+from igmh_analyzer.wavefunction import BOHR_TO_ANGSTROM, parse_wfn, parse_wfx, read_wfn
 
 FOLDER = os.path.join(os.path.dirname(__file__), "sample_outputs")
 
@@ -862,3 +862,96 @@ def test_missing_orbitals_are_reported():
     assert "9.63 electrons, but the file states 10" in igmh.missing_electrons_note(wfn)
     wfn.occupations[-1] = 1.0  # a whole number, but not the stated one
     assert "9.00 electrons, but the file states 10" in igmh.missing_electrons_note(wfn)
+
+
+class _Atoms:
+    """Symbols and positions (angstrom) only."""
+
+    def __init__(self, *atoms):
+        self.symbols = [atom[0] for atom in atoms]
+        numbers = {"H": 1, "Li": 3, "C": 6, "N": 7, "O": 8, "Na": 11, "Mg": 12}
+        numbers.update({"K": 19, "Ca": 20, "Fe": 26, "Ni": 28, "Br": 35})
+        self.charges = np.array([float(numbers[s]) for s in self.symbols])
+        self.coords = np.array([atom[1:] for atom in atoms]) / BOHR_TO_ANGSTROM
+
+
+def _hydrated(metal, distance):
+    """An octahedral hexaaqua ion, oxygen towards the metal."""
+    atoms = [(metal, 0.0, 0.0, 0.0)]
+    for axis in range(3):
+        for sign in (1.0, -1.0):
+            out, side = np.eye(3)[axis] * sign, np.eye(3)[(axis + 1) % 3]
+            atoms.append(("O", *(distance * out)))
+            for turn in (1, -1):
+                atoms.append(("H", *((distance + 0.59) * out + 0.76 * turn * side)))
+    return _Atoms(*atoms)
+
+
+def _ring(size, radius, height, ch=1.09):
+    atoms = []
+    for symbol, r in (("C", radius), ("H", radius + ch)):
+        for k in range(size):
+            angle = 2 * np.pi * k / size
+            atoms.append((symbol, r * np.cos(angle), r * np.sin(angle), height))
+    return atoms
+
+
+def test_auto_fragments_separates_ions_from_their_ligands():
+    waters = [[k, k + 1, k + 2] for k in range(1, 19, 3)]
+    for metal, distance in (("Na", 2.40), ("K", 2.78), ("Mg", 2.08), ("Ca", 2.40)):
+        wfn = _hydrated(metal, distance)
+        groups = igmh.auto_fragments(wfn)
+        assert groups == [[0], *waters]
+        assert igmh.lone_metals(wfn, groups) == [0]
+    benzene_k = _Atoms(("K", 0.0, 0.0, 2.80), *_ring(6, 1.40, 0.0))
+    assert igmh.auto_fragments(benzene_k) == [[0], list(range(1, 13))]
+
+
+def test_auto_fragments_keeps_bonded_complexes_whole():
+    ferrocene = _Atoms(
+        ("Fe", 0.0, 0.0, 0.0), *_ring(5, 1.21, 1.65), *_ring(5, 1.21, -1.65)
+    )
+    axes = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]) / np.sqrt(3)
+    nickel = _Atoms(
+        ("Ni", 0.0, 0.0, 0.0),
+        *(("C", *(1.83 * a)) for a in axes),
+        *(("O", *(2.97 * a)) for a in axes),
+    )
+    for wfn in (ferrocene, nickel, _hydrated("Fe", 2.1)):
+        groups = igmh.auto_fragments(wfn)
+        assert groups == [list(range(len(wfn.symbols)))]
+        assert igmh.lone_metals(wfn, groups) == []
+
+
+def test_metal_of_covalent_compounds_is_named():
+    """Distances cannot tell Li-C from a contact, so the window gives a hint."""
+    methyl = [("C", 0.0, 0.0, 0.0), ("H", 1.03, 0.0, -0.36)]
+    methyl += [("H", -0.51, 0.89, -0.36), ("H", -0.51, -0.89, -0.36)]
+    lithium = _Atoms(*methyl, ("Li", 0.0, 0.0, 1.96))
+    grignard = _Atoms(*methyl, ("Mg", 0.0, 0.0, 2.10), ("Br", 0.0, 0.0, 4.45))
+    for wfn in (lithium, grignard):
+        groups = igmh.auto_fragments(wfn)
+        assert igmh.lone_metals(wfn, groups) == [4]
+    assert igmh.lone_metals(lithium, [[0, 1, 2, 3, 4]]) == []
+
+
+def test_cancel_is_looked_at_between_fragment_pairs():
+    """One block with many fragments may take many seconds."""
+    wfn = read_wfn(os.path.join(FOLDER, "benzene.wfn"))
+    points = wfn.coords[:, None, :] + np.linspace(0.3, 1.5, 5)[None, :, None]
+    fragments = [[k] for k in range(12)]
+    asked = []
+    igmh.evaluate_points(
+        wfn, points, fragments, cancelled=lambda: bool(asked.append(1))
+    )
+    total = len(asked)
+    assert total > 60  # at the start, in the loop over fragments and over the pairs
+    for stop in (5, total):
+        answers = iter([False] * (stop - 1) + [True])
+        assert (
+            igmh.evaluate_points(
+                wfn, points, fragments, cancelled=lambda it=answers: next(it)
+            )
+            is None
+        )
+        assert next(answers, None) is None  # it stopped at the first "yes"

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
 from . import PLUGIN_VERSION, igmh, promolecular, settings
 from .scatter_window import ScatterWindow
 from .wavefunction import BOHR_TO_ANGSTROM, WfnError, read_wfn
+from .workers import retire
 
 _LOG = logging.getLogger(__name__)
 _OVERLAY = "igmh_surface"
@@ -49,12 +51,19 @@ _SURFACE_KEYS = frozenset(
         "smooth",
     }
 )
-_HOST_MARKS = {
-    "selection_highlight",
-    "measurement_labels",
-    "move_group_highlight",
-    "move_selected_atoms_highlight",
-}
+#: Stored in a project, together with the fragments.
+_PROJECT_KEYS = (
+    "grid_spacing",
+    "grid_margin",
+    "quantity",
+    "show_surface",
+    "isovalue",
+    "color_min",
+    "color_max",
+    "colormap",
+    "opacity",
+    "smooth",
+)
 _SAME_ATOM = 0.01  # Angstrom
 
 
@@ -160,16 +169,20 @@ def share_molecule(context, mol):
     context.current_molecule = mol
 
 
-def same_geometry(first, second):
+def same_elements(first, second):
+    """Whether two RDKit molecules have the same elements in the same order."""
     if first is None or second is None:
         return False
-    if first.GetNumAtoms() != second.GetNumAtoms():
+    return [a.GetAtomicNum() for a in first.GetAtoms()] == [
+        a.GetAtomicNum() for a in second.GetAtoms()
+    ]
+
+
+def same_geometry(first, second):
+    """Whether two RDKit molecules have the same elements at the same positions."""
+    if not same_elements(first, second):
         return False
     if first.GetNumConformers() == 0 or second.GetNumConformers() == 0:
-        return False
-    if [a.GetAtomicNum() for a in first.GetAtoms()] != [
-        a.GetAtomicNum() for a in second.GetAtoms()
-    ]:
         return False
     c1 = np.array(first.GetConformer().GetPositions())
     c2 = np.array(second.GetConformer().GetPositions())
@@ -244,9 +257,11 @@ class IgmhDialog(QDialog):
         self._grid_status = ""
         self._electron_note = ""
         self._molecule = None
-        self._molecule_actors = {}
-        self._overlay_actors = {_OVERLAY}
-        self._tracked_host = False
+        self._ready_status = ""
+        self._actor = None  # the surface as drawn last
+        self._moved = False  # the atoms are not at the geometry of the file
+        self._host_file = None  # the current file of the host at the last look
+        self._other = None  # a wavefunction file the host opened after this one
         self._worker = None
         self._scatter = None
         self.opening = False
@@ -276,12 +291,13 @@ class IgmhDialog(QDialog):
         self.frag_edit = QLineEdit()
         self.frag_edit.setPlaceholderText("e.g. 1-3; 4-6")
         self.frag_edit.textChanged.connect(self._update_fragment_summary)
-        self.frag_edit.textChanged.connect(self._invalidate_results)
+        self.frag_edit.textChanged.connect(self._on_fragments_changed)
+        self.frag_edit.textEdited.connect(self._mark_modified)
         frag_row.addWidget(self.frag_edit, 1)
         self.auto_frag_button = QPushButton("Auto-detect")
         self.auto_frag_button.setAutoDefault(False)
         self.auto_frag_button.setEnabled(False)
-        self.auto_frag_button.clicked.connect(self.detect_fragments)
+        self.auto_frag_button.clicked.connect(self._on_auto_detect)
         frag_row.addWidget(self.auto_frag_button)
         frag_layout.addLayout(frag_row)
         self.frag_summary = QLabel("Open a file to auto-detect fragments.")
@@ -296,7 +312,7 @@ class IgmhDialog(QDialog):
         self.spacing_spin.setDecimals(2)
         self.spacing_spin.setSingleStep(0.02)
         self.spacing_spin.setValue(self.settings["grid_spacing"])
-        self.spacing_spin.valueChanged.connect(self._invalidate_results)
+        self.spacing_spin.valueChanged.connect(self._on_grid_box_changed)
         grid_form.addRow("Spacing (bohr):", self.spacing_spin)
 
         self.margin_spin = QDoubleSpinBox()
@@ -304,7 +320,7 @@ class IgmhDialog(QDialog):
         self.margin_spin.setDecimals(1)
         self.margin_spin.setSingleStep(0.5)
         self.margin_spin.setValue(self.settings["grid_margin"])
-        self.margin_spin.valueChanged.connect(self._invalidate_results)
+        self.margin_spin.valueChanged.connect(self._on_grid_box_changed)
         grid_form.addRow("Margin (bohr):", self.margin_spin)
 
         calc_row = QHBoxLayout()
@@ -435,7 +451,13 @@ class IgmhDialog(QDialog):
         self.cube_button = QPushButton("Export Cube...")
         self.cube_button.setAutoDefault(False)
         self.cube_button.setEnabled(False)
-        self.cube_button.clicked.connect(self.export_cube)
+        cube_menu = QMenu(self.cube_button)
+        cube_menu.addAction("Quantity of the Surface (δg)...", self.export_cube)
+        cube_menu.addAction(
+            "sign(λ₂)ρ (Surface Color)...",
+            lambda: self.export_cube("sign_lambda2_rho"),
+        )
+        self.cube_button.setMenu(cube_menu)
         bottom.addWidget(self.cube_button)
         bottom.addStretch(1)
         layout.addLayout(bottom)
@@ -444,17 +466,45 @@ class IgmhDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
+    def _mark_modified(self, *_args):
+        """Tell the host that the project would now be saved differently."""
+        if self.wfn is not None and self.state_for_project():
+            self.context.mark_project_modified()
+
+    def _on_grid_box_changed(self, *_args):
+        self._invalidate_results()
+        self._mark_modified()
+
+    def _on_fragments_changed(self, text):
+        """Drop the results, unless *text* still means the same fragments."""
+        if self.grid is None:
+            return
+        try:
+            groups = igmh.parse_fragments(text, len(self.wfn.symbols))
+        except ValueError:
+            groups = None
+        if groups != self.grid.fragments:
+            self._invalidate_results()
+
+    def _on_auto_detect(self):
+        before = self.frag_edit.text()
+        self.detect_fragments()
+        if self.frag_edit.text() != before:
+            self._mark_modified()
+
     def _invalidate_results(self, *_args):
         if self.grid is None:
             return
         self.grid = None
+        self._grid_status = ""
         self.table.setRowCount(0)
         self.scatter_button.setEnabled(False)
         self.export_button.setEnabled(False)
         self.cube_button.setEnabled(False)
         self.close_scatter()
         self.clear_overlay()
-        self.status.setText("Fragments or grid settings changed; recalculate.")
+        self._ready_status = "Fragments or grid settings changed; recalculate."
+        self.status.setText(self._ready_status)
 
     def _on_color_range(self):
         cmin, cmax = self.cmin_spin.value(), self.cmax_spin.value()
@@ -485,6 +535,13 @@ class IgmhDialog(QDialog):
         notes = []
         if len(groups) == 1:
             notes.append("Single fragment: delta-g_inter is zero by definition.")
+        metals = igmh.lone_metals(self.wfn, groups)
+        if metals:
+            names = ", ".join(f"{self.wfn.symbols[i]}{i + 1}" for i in metals)
+            notes.append(
+                f"{names}: taken as ion(s), each a fragment of its own. For a covalent "
+                "bond, add the metal to the fragment it is bonded to."
+            )
         if uncovered_real > 0:
             notes.append(
                 f"{uncovered_real} atom(s) in no fragment: "
@@ -503,10 +560,16 @@ class IgmhDialog(QDialog):
         self.frag_edit.setText(igmh.format_fragments(groups))
 
     def change_settings(self, patch):
+        old = self.settings
         self.settings = settings.sanitize({**self.settings, **patch})
-        settings.save_settings(self.settings)
+        changed = {k for k, v in self.settings.items() if v != old[k]}
+        if not changed:
+            return
+        settings.save_changes(patch)
+        if changed.intersection(_PROJECT_KEYS):
+            self._mark_modified()
         if self.grid is not None:
-            if _SURFACE_KEYS.intersection(patch):
+            if _SURFACE_KEYS.intersection(changed):
                 self.draw()
             if (
                 self._scatter is not None
@@ -540,7 +603,12 @@ class IgmhDialog(QDialog):
             self.opening = False
         return True
 
-    def load_file(self, path, expected=None, fragments_text=None):
+    def load_file(self, path, expected=None, fragments_text=None, reread=False):
+        """Read *path* and show its molecule in a new document.
+
+        The document stays if *expected*, its molecule, is given, or if *reread*
+        and the file still holds the molecule that is shown.
+        """
         digest = file_digest(path)
         try:
             wfn = igmh.validate_wavefunction(read_wfn(path))
@@ -549,14 +617,21 @@ class IgmhDialog(QDialog):
                 self, "IGMH Analyzer", f"Could not read wavefunction:\n{exc}"
             )
             return False
-        if expected is not None and not same_geometry(build_molecule(wfn), expected):
+        molecule = build_molecule(wfn)
+        if reread:
+            if same_geometry(molecule, self.context.current_molecule):
+                expected = self.context.current_molecule
+            if fragments_text is None and same_geometry(molecule, self._molecule):
+                fragments_text = self.frag_edit.text()
+        if expected is not None and not same_geometry(molecule, expected):
             self.status.setText(
                 f"{os.path.basename(path)} does not match the project molecule."
             )
             return False
-        self._stop_worker()
         if expected is None and not self._prepare_host_for_new_file():
             return False
+        self._stop_worker()
+        self._moved, self._other, self._host_file = False, None, None
         self.close_scatter()
         self.clear_overlay()
         self.wfn = wfn
@@ -591,12 +666,34 @@ class IgmhDialog(QDialog):
             self.detect_fragments()
         self._update_fragment_summary()
         self.show_molecule(expected)
-        self.status.setText(
+        if expected is None or reread:  # a project has its own history
+            self._start_history(new_document=expected is None)
+        self._grid_status = ""
+        self._ready_status = (
             "Verify fragments and press Calculate IGMH Grid."
             + ecp_note
             + self._electron_note
         )
+        self.status.setText(self._ready_status)
         return True
+
+    def _start_history(self, new_document):
+        """Make the molecule the first undo state, so that Undo does not empty the host.
+
+        In a document that was there before, only if the user has no steps to undo.
+        """
+        host = self.context.get_main_window()
+        if host is None:
+            return
+        actions = host.edit_actions_manager
+        unsaved = False
+        if not new_document:
+            if len(actions.undo_stack) > 1 or actions.redo_stack:
+                return
+            unsaved = host.state_manager.has_unsaved_changes
+        actions.reset_history()
+        host.set_has_unsaved_changes(unsaved)
+        host.state_manager.update_window_title()
 
     def show_molecule(self, present=None):
         from rdkit import Chem
@@ -608,32 +705,9 @@ class IgmhDialog(QDialog):
             share_molecule(self.context, shown)
         else:
             self.context.draw_molecule_3d(shown)
-        self.note_molecule_actors()
         self.timer.start()
         self.context.enter_3d_viewer_mode()
         self.context.reset_3d_camera()
-
-    def _host_actors(self):
-        plotter = self.context.plotter
-        if plotter is None:
-            return {}
-        return {
-            name: actor
-            for name, actor in plotter.actors.items()
-            if name not in self._overlay_actors and name not in _HOST_MARKS
-        }
-
-    def note_molecule_actors(self):
-        self._molecule_actors = dict(self._host_actors())
-        self._tracked_host = True
-
-    def host_has_redrawn(self):
-        if not self._tracked_host:
-            return False
-        now = self._host_actors()
-        return set(now) != set(self._molecule_actors) or any(
-            now[k] is not self._molecule_actors[k] for k in now
-        )
 
     def is_shown(self):
         current = self.context.current_molecule
@@ -647,7 +721,7 @@ class IgmhDialog(QDialog):
         if self.wfn is None:
             self.timer.stop()
             return
-        if not self.is_shown():
+        if not same_elements(self._molecule, self.context.current_molecule):
             self._stop_worker()
             self.clear_overlay()
             self.close_scatter()
@@ -667,10 +741,52 @@ class IgmhDialog(QDialog):
             self.timer.stop()
             self.status.setText("Another molecule is shown; IGMH results cleared.")
             return
-        if self.host_has_redrawn():
-            self.note_molecule_actors()
-            if self.grid is not None:
+        moved = not self.is_shown()
+        other = self._other_wavefunction()
+        if (moved, other) != (self._moved, self._other):
+            self._moved, self._other = moved, other
+            self.draw()
+        elif self._actor is not None and self.context.plotter is not None:
+            # Only the own actor counts: other analyzers redraw theirs as well.
+            if self.context.plotter.actors.get(_OVERLAY) is not self._actor:
                 self.draw()
+
+    def _other_wavefunction(self):
+        """Another wavefunction file that the host has open by now, or None.
+
+        It stays the other one when the document is then saved as a project.
+        """
+        path = self.context.get_current_file()
+        if path == self._host_file:
+            return self._other
+        self._host_file = path
+        if (
+            not isinstance(path, str)
+            or os.path.splitext(path)[1].lower() not in (".wfn", ".wfx")
+            or not os.path.isfile(path)
+        ):
+            return self._other
+        same = os.path.normcase(os.path.abspath(path)) == os.path.normcase(
+            os.path.abspath(self.path)
+        )
+        return None if same else path
+
+    def _hidden_reason(self):
+        """Why the result does not belong to the molecule shown, or ""."""
+        name = os.path.basename(self.path)
+        if self._other:
+            other = os.path.basename(self._other)
+            return (
+                f"MoleditPy now shows {other}; this window still holds {name}, so its"
+                " surface is hidden. Choose IGMH Analyzer in the menu to load"
+                f" {other}."
+            )
+        if self._moved:
+            return (
+                f"The atoms are not where {name} has them, so its IGMH surface is"
+                " hidden. Undo brings it back."
+            )
+        return ""
 
     def _reload_changed_file(self):
         """Read the file again if it was rewritten; False if it must be checked first."""
@@ -686,20 +802,25 @@ class IgmhDialog(QDialog):
             )
             return False
         if same_geometry(build_molecule(wfn), self._molecule):
-            return self.load_file(
-                self.path,
-                expected=self.context.current_molecule,
-                fragments_text=self.frag_edit.text(),
-            )
+            return self.load_file(self.path, reread=True)
         if self.load_file(self.path):
-            self.status.setText(
+            self._ready_status = (
                 "The file was rewritten with another geometry and was read again. "
                 "Verify fragments and press Calculate IGMH Grid." + self._electron_note
+            )
+            self.status.setText(self._ready_status)
+        else:
+            self.status.setText(
+                "The file was rewritten with another geometry and was not read again; "
+                "nothing was calculated. What is shown belongs to the former content."
             )
         return False
 
     def start_calculation(self):
         if self.wfn is None or self._worker is not None:
+            return
+        if self._hidden_reason():
+            self.status.setText(self._hidden_reason())
             return
         if not self._reload_changed_file():
             return
@@ -712,10 +833,13 @@ class IgmhDialog(QDialog):
             return
         spacing = self.spacing_spin.value()
         margin = self.margin_spin.value()
+        old = self.settings
         self.settings = settings.sanitize(
             {**self.settings, "grid_spacing": spacing, "grid_margin": margin}
         )
-        settings.save_settings(self.settings)
+        changed = {k: v for k, v in self.settings.items() if v != old[k]}
+        if changed:
+            settings.save_changes(changed)
 
         self.open_button.setEnabled(False)
         self.calc_button.setEnabled(False)
@@ -839,19 +963,15 @@ class IgmhDialog(QDialog):
         worker = self._worker
         if worker is not None:
             self._worker = None
-            for sig in (
-                worker.progressed,
-                worker.finished_grid,
-                worker.failed,
-                worker.finished,
-            ):
-                try:
-                    sig.disconnect()
-                except (RuntimeError, TypeError):
-                    pass
-            worker.cancel()
-            worker.wait()
-            worker.deleteLater()
+            retire(
+                worker,
+                (
+                    worker.progressed,
+                    worker.finished_grid,
+                    worker.failed,
+                    worker.finished,
+                ),
+            )
             self.progress.setVisible(False)
             self.open_button.setEnabled(True)
             self.calc_button.setEnabled(self.wfn is not None)
@@ -862,7 +982,7 @@ class IgmhDialog(QDialog):
             self.cancel_button.setEnabled(False)
 
     def clear_overlay(self):
-        self._overlay_actors = {_OVERLAY}
+        self._actor = None
         plotter = self.context.plotter
         if plotter is not None:
             try:
@@ -872,44 +992,53 @@ class IgmhDialog(QDialog):
                 pass
 
     def draw(self):
-        if self.grid is not None:
-            self.status.setText(self._grid_status)
         plotter = self.context.plotter
+        hidden = self._hidden_reason()
+        text = hidden or self._grid_status or self._ready_status
         if plotter is None:
+            self.status.setText(text)
             return
         plotter.remove_actor(_OVERLAY, render=False)
-        self._overlay_actors = {_OVERLAY}
-        if self.grid is None or not self.settings["show_surface"]:
-            plotter.render()
-            return
+        self._actor = None
+        if not hidden and self.grid is not None and self.settings["show_surface"]:
+            try:
+                text += self._draw_surface(plotter)
+            except (ValueError, RuntimeError, MemoryError, ArithmeticError) as exc:
+                _LOG.warning("IGMH Analyzer: drawing the surface failed", exc_info=True)
+                text += (
+                    f" The surface could not be drawn: {str(exc) or type(exc).__name__}"
+                )
+        plotter.render()
+        self.status.setText(text)
+
+    def _draw_surface(self, plotter):
+        """Add the isosurface; return what the status line has to say about it."""
+        quantity, isovalue = self.settings["quantity"], self.settings["isovalue"]
         mesh = igmh.isosurface_mesh(
             self.grid,
-            quantity=self.settings["quantity"],
-            isovalue=self.settings["isovalue"],
+            quantity=quantity,
+            isovalue=isovalue,
             smooth=self.settings["smooth"],
         )
-        if mesh is not None:
-            before = set(plotter.actors)
-            plotter.add_mesh(
-                mesh,
-                name=_OVERLAY,
-                scalars="sign_lambda2_rho",
-                cmap=self.settings["colormap"],
-                clim=[self.settings["color_min"], self.settings["color_max"]],
-                opacity=self.settings["opacity"],
-                show_scalar_bar=True,
-                reset_camera=False,
-                render=False,
+        if mesh is None:
+            top = float(igmh.field_array(self.grid, quantity).max())
+            return (
+                f" No δg surface at the isovalue {isovalue:.4f} a.u.; the largest "
+                f"value on the grid is {top:.4g} a.u."
             )
-            self._overlay_actors = (set(plotter.actors) - before) | {_OVERLAY}
-        else:
-            top = float(igmh.field_array(self.grid, self.settings["quantity"]).max())
-            self.status.setText(
-                f"{self._grid_status} No δg surface at the isovalue "
-                f"{self.settings['isovalue']:.4f} a.u.; the largest value on the "
-                f"grid is {top:.4g} a.u."
-            )
-        plotter.render()
+        plotter.add_mesh(
+            mesh,
+            name=_OVERLAY,
+            scalars="sign_lambda2_rho",
+            cmap=self.settings["colormap"],
+            clim=[self.settings["color_min"], self.settings["color_max"]],
+            opacity=self.settings["opacity"],
+            show_scalar_bar=True,
+            reset_camera=False,
+            render=False,
+        )
+        self._actor = plotter.actors.get(_OVERLAY)
+        return ""
 
     def open_scatter(self):
         if self.grid is None:
@@ -957,11 +1086,12 @@ class IgmhDialog(QDialog):
         except OSError as exc:
             QMessageBox.critical(self, "IGMH Analyzer", f"Could not export CSV:\n{exc}")
 
-    def export_cube(self):
+    def export_cube(self, qty=None):
+        """Export *qty*, or the quantity of the surface."""
         grid, wfn = self.grid, self.wfn
         if grid is None or wfn is None:
             return
-        qty = self.settings["quantity"]
+        qty = qty or self.settings["quantity"]
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export Gaussian Cube File",
@@ -980,7 +1110,7 @@ class IgmhDialog(QDialog):
         self.status.setText(f"Exported {qty} cube to {os.path.basename(path)}.")
 
     def state_for_project(self):
-        if not self.isVisible() or not self.path or not self.is_shown():
+        if not self.isVisible() or not self.path or self._other or not self.is_shown():
             return {}
         # self.settings only learns the grid when a calculation starts.
         shown = {
@@ -991,21 +1121,7 @@ class IgmhDialog(QDialog):
         return {
             "wfn": self.path,
             "fragments": self.frag_edit.text(),
-            "options": {
-                k: shown[k]
-                for k in (
-                    "grid_spacing",
-                    "grid_margin",
-                    "quantity",
-                    "show_surface",
-                    "isovalue",
-                    "color_min",
-                    "color_max",
-                    "colormap",
-                    "opacity",
-                    "smooth",
-                )
-            },
+            "options": {k: shown[k] for k in _PROJECT_KEYS},
         }
 
     def restore(self, path, fragments=None, options=None):
@@ -1058,6 +1174,19 @@ class IgmhDialog(QDialog):
         self.close_scatter()
         self.timer.stop()
         self.clear_overlay()
+        self.grid = None  # up to 800 MB
+        self.wfn = None
+        self.path = ""
+        self._molecule = None
+        self.table.setRowCount(0)
+        for button in (
+            self.calc_button,
+            self.auto_frag_button,
+            self.scatter_button,
+            self.export_button,
+            self.cube_button,
+        ):
+            button.setEnabled(False)
 
     def reject(self):
         self._cleanup()
