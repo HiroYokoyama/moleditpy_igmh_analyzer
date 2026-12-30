@@ -56,7 +56,10 @@ MAX_GRID_POINTS = 20_000_000
 
 #: Natural orbitals of relaxed MP2 or CC densities can have slightly negative
 #: occupations. They are part of the density, so they are used unchanged.
-_MIN_OCCUPATION = -0.1
+#: Spin-contaminated UMP2 densities reach about -0.25; far below, the file is wrong.
+_MIN_OCCUPATION = -0.5
+#: A lower occupation than this one gets a note; it is still used unchanged.
+_UNUSUAL_OCCUPATION = -0.1
 
 
 def validate_wavefunction(wfn):
@@ -89,8 +92,20 @@ def validate_wavefunction(wfn):
 _ELECTRON_TOLERANCE = 0.05
 
 
+def _occupation_note(wfn):
+    """Say that the file holds an unusually negative occupation, or return ""."""
+    lowest = float(wfn.occupations.min(initial=0.0))
+    if lowest >= _UNUSUAL_OCCUPATION:
+        return ""
+    return (
+        f"The file has a natural occupation of {lowest:.2f}. That is typical of a relaxed "
+        "density of a spin-contaminated reference such as UHF, so the density "
+        "may be poor."
+    )
+
+
 def missing_electrons_note(wfn):
-    """Say that the orbitals lack electrons, or return "".
+    """Say why the density of the file is doubtful, or return "".
 
     orca_2aim leaves out occupied natural orbitals of a CASSCF singlet, for example.
     """
@@ -111,7 +126,7 @@ def missing_electrons_note(wfn):
             f"The orbitals hold {held:.2f} electrons, not a whole number: occupied "
             "orbitals may be missing, so the density and delta-g may be wrong."
         )
-    return ""
+    return _occupation_note(wfn)
 
 
 _CHUNK = 2048

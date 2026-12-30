@@ -165,6 +165,22 @@ its normalization.
 | ThCl₄ | 1.4612 / 1.4665 | −0.36 | 0.99998 | 0.0761 / 0.0760 | +0.695 / +0.707 | −0.012 |
 | UF₆ | 2.4404 / 2.4419 | −0.06 | 1.00000 | 0.3842 / 0.3845 | +1.019 / +1.021 | −0.002 |
 
+Four of these compounds were calculated again with core potentials (PBE/def2-TZVP). Without the core density that
+Multiwfn adds (`isupplyEDF = 0`), δg_inter differs by −0.01 % (LaCl₃), 0.00 % (GdCl₃), −0.24 % (CeF₄) and −0.06 % (UF₆).
+For the benzene dimer (B3LYP-D3/def2-SVP, one molecule with the other) it is 0.1621 in both programs, and δg_intra differs by 0.001 %.
+
+### Hirshfeld charges of the fluorides
+
+To test the free-atom densities of nearly all elements, the Hirshfeld charge of the element in its monofluoride was
+compared. The difference from Multiwfn is at most 0.0034 from Li to Xe (Sr; 0.0009 for the
+transition metals except Y, 0.0029). In the sixth and seventh rows it is up to 0.009 (Ba −0.0090, Ra −0.0089,
+Ce −0.0082, Tb −0.0079, Dy −0.0074, Er −0.0065), and −0.0142 for Gd.
+
+For 28 of the heavy atoms (Ba, Pr to Lu, and Ra to Md without U and Np, No, Lr), the SCF was repeated from eight further starting densities.
+For some there is a lower solution, by at most 6 mEh (Tm, Nd). It moves 0.002 electrons or fewer in the
+spherical density of most atoms, up to 0.02 (Pr) and 0.05 (Th), and the charges of GdF, PrF, NdF, TmF, CmF and ThF by at most 0.0015. So this is
+not the reason for the differences, and the densities were not changed.
+
 ### Where the deviations come from
 
 - **Hydrogen to krypton:** δg_inter differs by 0.04 % at most, and for most molecules in no digit of the tables. The
@@ -232,7 +248,7 @@ a larger share here. For the water dimer, H3 and O4 have 70.8 and 68.5 % of thei
 
 ### Not compared
 
-- Rf and heavier elements, and those lighter ones that are not in the tables.
+- Rf and heavier elements.
 - IBSIW indices, screening by ranges of sign(λ₂)ρ, and the promolecular variants (IGM, mIGM); the plugin has none of them.
 - Isosurfaces and scatter plots as pictures; they use the fields compared above.
 - Multiwfn's finer grids.
