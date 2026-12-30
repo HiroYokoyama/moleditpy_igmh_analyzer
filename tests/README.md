@@ -23,7 +23,7 @@ no test needs Multiwfn itself.
 
 `metal_complexes/` holds compressed `.wfn` files of 14 common complexes in idealized
 geometries, one for each element whose free-atom density is calculated with the occupations of its
-ground state. They were made with ORCA 6.1.1 and `orca_2aim`: PBE0/def2-SVP for the Mn, Fe
+ground state, and one for La. They were made with ORCA 6.1.1 and `orca_2aim`: PBE0/def2-SVP for the Mn, Fe
 and Ni complexes, and PBE with DKH and DKH-def2-SVP for the others, with SARC-DKH-TZVP on Y, Tc, La, Ce,
 Hf, W, Re, Os, Ir and Np. `reference.json` holds, for every third point of the grid that Multiwfn chose, the sums
 of its δg_inter and δg_total times the volume per point.
