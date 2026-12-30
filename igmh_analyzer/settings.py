@@ -106,6 +106,11 @@ def load_settings(path=None):
         return dict(DEFAULTS)
 
 
+def save_changes(patch, path=None):
+    """Store only *patch*: the rest may come from a project, not from the user."""
+    save_settings({**load_settings(path), **patch}, path)
+
+
 def save_settings(values, path=None):
     if path is None:
         path = SETTINGS_FILE

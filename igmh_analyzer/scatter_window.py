@@ -27,8 +27,29 @@ from matplotlib.backends.backend_qtagg import (
     NavigationToolbar2QT as NavigationToolbar,
 )
 from matplotlib.figure import Figure
+from matplotlib.font_manager import fontManager
 
 from . import PLUGIN_VERSION, igmh, settings
+
+_CJK_FONTS = (
+    "Yu Gothic",
+    "Meiryo",
+    "MS Gothic",
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "IPAexGothic",
+    "Microsoft YaHei",
+    "Malgun Gothic",
+    "PingFang SC",
+)
+
+
+def title_fonts(text):
+    """Font families for *text*: only names beyond Latin need more than the default."""
+    if all(ord(sign) < 0x2E80 for sign in text):
+        return ["sans-serif"]
+    known = {font.name for font in fontManager.ttflist}
+    return ["sans-serif", *(name for name in _CJK_FONTS if name in known)]
 
 
 class ScatterWindow(QDialog):
@@ -168,7 +189,7 @@ class ScatterWindow(QDialog):
         title = "IGMH Scatter Plot"
         if self.source_name:
             title += f" — {os.path.basename(self.source_name)}"
-        ax.set_title(title)
+        ax.set_title(title, fontfamily=title_fonts(title), parse_math=False)
         ax.legend(loc="upper right", frameon=True, fontsize=8)
         self.figure.colorbar(sc, ax=ax, label=r"$\mathrm{sign}(\lambda_2)\rho$ (a.u.)")
         self.figure.tight_layout()
@@ -204,17 +225,19 @@ class ScatterWindow(QDialog):
         if not path or self.grid is not grid:
             return
         qty = self.options["quantity"]
-        x, y = igmh.scatter_data(
-            grid,
-            qty,
-            (self.options["scatter_x_min"], self.options["scatter_x_max"]),
-            self.options["scatter_y_max"],
-        )
+        x_lo, x_hi = self.options["scatter_x_min"], self.options["scatter_x_max"]
+        y_hi = self.options["scatter_y_max"]
+        x, y = igmh.scatter_data(grid, qty, (x_lo, x_hi), y_hi)
         try:
             with open(path, "w", encoding="utf-8", newline="") as handle:
                 handle.write(f"# IGMH Analyzer v{PLUGIN_VERSION}\n")
                 if self.source_name:
                     handle.write(f"# Source: {os.path.basename(self.source_name)}\n")
+                handle.write(
+                    f"# {len(x)} of {grid.n_points} grid points, cut at the limits of "
+                    f"the plot: sign_lambda2_rho {x_lo:g} to {x_hi:g}, "
+                    f"{qty} above 0 up to {y_hi:g} a.u.\n"
+                )
                 writer = csv.writer(handle, lineterminator="\n")
                 writer.writerow(["sign_lambda2_rho", qty])
                 for xv, yv in zip(x, y):

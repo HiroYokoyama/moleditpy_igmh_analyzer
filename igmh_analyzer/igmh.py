@@ -170,8 +170,27 @@ class IgmhGrid:
         return 100.0 * self.atom_dg_inter / total
 
 
+#: Li, Na, K, Rb, Cs, Fr and Mg, Ca, Sr, Ba, Ra: usually ions. Their covalent radii
+#: reach beyond the contacts with their ligands, so distances cannot tell the two apart.
+IONIC_METALS = frozenset({3, 11, 19, 37, 55, 87, 12, 20, 38, 56, 88})
+
+
+def lone_metals(wfn, fragments):
+    """Atoms of IONIC_METALS that are a fragment of their own beside others."""
+    if len(fragments) < 2:
+        return []
+    return [
+        group[0]
+        for group in fragments
+        if len(group) == 1
+        and atomic_number(wfn.symbols[group[0]], wfn.charges[group[0]]) in IONIC_METALS
+    ]
+
+
 def auto_fragments(wfn):
     """Split *wfn* into connected components using covalent radii (0-based indices).
+
+    Each atom of IONIC_METALS is a fragment of its own.
 
     Ghost/dummy centers (atomic number 0) are non-bonding and omitted from
     detected fragments so mid-bond basis functions cannot bridge monomers.
@@ -185,10 +204,10 @@ def auto_fragments(wfn):
     )
     adj = [[] for _ in range(n)]
     for i in range(n):
-        if atomic_nums[i] == 0:
+        if atomic_nums[i] == 0 or atomic_nums[i] in IONIC_METALS:
             continue
         for j in range(i + 1, n):
-            if atomic_nums[j] == 0:
+            if atomic_nums[j] == 0 or atomic_nums[j] in IONIC_METALS:
                 continue
             dist = float(np.linalg.norm(wfn.coords[i] - wfn.coords[j]))
             if dist <= 1.3 * (radii[i] + radii[j]):
@@ -386,6 +405,8 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
                 for fi in range(len(fragments)):
                     g_fi = fg_nz[:, fi, :]
                     n_fi = fn_nz[:, fi]
+                    if cancelled is not None and cancelled():
+                        return None
                     for fj in range(fi + 1, len(fragments)):
                         dg_f = np.maximum(
                             n_fi
@@ -403,6 +424,8 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
                 gh_nz = grad_h[nz]  # (K, n_atoms, 3)
                 an_nz = np.linalg.norm(gh_nz, axis=2)  # (K, n_atoms)
                 for fi, fj, dg_f in frag_pairs:
+                    if cancelled is not None and cancelled():
+                        return None
                     share_ab = norm_fg * dg_f
                     act = np.flatnonzero(share_ab > 0.0)
                     if len(act) == 0:
