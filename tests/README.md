@@ -169,11 +169,38 @@ its normalization.
 
 - **Hydrogen to krypton:** δg_inter differs by 0.04 % at most, and for most molecules in no digit of the tables. The
   formulas and the recipe of the densities are therefore the same.
-- **Heavier elements:** up to 0.4 % (La: 0.9 %). A probable reason is that the free atoms were not calculated in
-  exactly the same way: ANO-RCC replaces UGBS, and SFX2C-1e replaces DKH2.
-- **La** (−0.94 % and 0.026 e in LaCl₃) and Th (0.012 e in ThCl₄) are not explained.
+- **Heavier elements:** up to 0.4 % (La: 0.9 %). For La, Ce and Th the cause is the electron configuration of the
+  free atom, see below. For the others a probable reason is that the atoms were not calculated in exactly the same
+  way: ANO-RCC replaces UGBS, and SFX2C-1e replaces DKH2.
 - **Ce, Hf and W:** up to version 0.1.8 the densities were those of mixed configurations. They are now those of
   4f¹5d¹6s², 5d²6s² and 5d⁴6s².
+
+### La, Ce and Th: the configuration of the free atom
+
+The s and d shells of these atoms are so close in energy that an SCF without fixed occupations can mix them. The atoms
+were calculated again with PySCF in other states, and LaCl₃, CeF₄ and ThCl₄ were compared with the same output of
+Multiwfn, on every second point of its grid in each direction:
+
+| Free atom (UB3LYP/SARC-DKH) | Valence electrons | Charge of the metal, diff. | δg_inter, diff. (%) | Corr. |
+|---|---|---:|---:|---:|
+| La, used by the plugin | 6s 1.95, 5d 1.05 | −0.026 | −0.97 | 0.99984 |
+| La, 5d¹6s² fixed | 6s 2, 5d 1 | −0.030 | −1.11 | 0.99978 |
+| La, lowest SCF solution found | 6s 1.69, 5d 1.31 | −0.002 | −0.02 | 1.00000 |
+| Th, used by the plugin | 7s 2.00, 6d 2.00 | −0.012 | −0.33 | 0.99998 |
+| Th, another SCF solution | 7s 1.83, 6d 2.17 | 0.000 | +0.03 | 1.00000 |
+| Ce, used by the plugin (4f¹5d¹6s² fixed) | 6s 2, 5d 1, 4f 1 | −0.009 | −0.22 | 0.99993 |
+| Ce, 0.2 electrons moved from 6s to 5d (a model, not an SCF) | 6s 1.8, 5d 1.2, 4f 1 | 0.000 | −0.01 | 1.00000 |
+
+- Multiwfn therefore seems to use atoms with mixed s and d shells. This is inferred from its output; its atomic
+  densities were not looked at.
+- **La:** the mixed state is the lower one, by 0.0041 Eh (2.6 kcal/mol). It came out of 10 of 12 starting densities, and the
+  state that the plugin uses out of the other two. The plugin's state is closer to 5d¹6s², the ground state known from
+  spectroscopy; the mixed one is the better solution of the recipe.
+- **Th:** the mixed state is the higher one, by 0.0074 Eh. The plugin's state is that of the ground state 6d²7s².
+- **Ce:** the lowest SCF solution found mixes 4f and 5d instead (4f 1.42, 5d 0.63) and does not agree with
+  Multiwfn (+0.050 e).
+- La in other basis sets and methods (ANO-RCC, Hartree–Fock, without relativity) and in other pure configurations
+  (5d²6s¹, 5d³, 6s²6p¹, 4f¹6s²) agrees less well with the output of Multiwfn than the mixed state does.
 
 ### Atom-pair and atomic terms
 

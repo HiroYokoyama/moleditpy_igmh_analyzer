@@ -57,6 +57,7 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   ten metal complexes and 35 common compounds from KCl to UF₆. The integrals of δg_inter differ by
   less than 0.4 %, those of LaCl₃ by 0.9 %, with correlations of 0.9998 or better; the atom-pair
   terms and Hirshfeld charges were compared too, the latter with differences up to 0.026 e (LaCl₃).
+  For La, Ce and Th the difference comes from the electron configuration of the free atom.
   See [tests/README.md](tests/README.md).
 - Atomic δg_inter contributions are split at each grid point in two steps.
   δg_inter is first shared among the pairs of fragments in proportion to
