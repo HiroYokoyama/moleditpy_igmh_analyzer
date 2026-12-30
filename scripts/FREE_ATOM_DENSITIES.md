@@ -21,6 +21,10 @@ total spin alone let the SCF stop in an excited state, for example
 3d7 4s1 instead of 3d6 4s2 for Fe, 0.124 Eh higher, or, for Ce, Hf and
 W, in a mixture of configurations.
 
+La is not fixed, and its density (6s 1.95, 5d 1.05) is not that of the
+lowest SCF solution: one with 6s 1.69 and 5d 1.31 is 0.0041 Eh lower.
+See "La, Ce and Th" in `tests/README.md`.
+
 ## Superheavy elements (Z > 103)
 
 Elements Z = 104–118 (Rf–Og) do not have bundled `ANO-RCC` or `SARC-DKH`
