@@ -829,3 +829,30 @@ def test_calculation_reads_a_rewritten_file_again(context, qapp, tmp_path, monke
     path.unlink()
     assert calculate() is not None
     window.close()
+
+
+def test_window_says_that_the_isovalue_gives_no_surface(context, qapp):
+    context.menus["Analysis/Wavefunction/IGMH Analyzer..."]()
+    window = context.windows[plugin.WINDOW_ID]
+    assert window.load_file(os.path.join(FOLDER, "water_dimer.wfn"))
+    window.spacing_spin.setValue(0.50)
+    window.margin_spin.setValue(1.0)
+    window.start_calculation()
+    assert window._worker is not None and window._worker.wait(30000)
+    qapp.processEvents()
+    assert "igmh_surface" in context.plotter.actors
+    assert "No δg surface" not in window.status.text()
+
+    window.iso_spin.setValue(0.30)  # delta-g_inter stays below 0.04
+    assert "igmh_surface" not in context.plotter.actors
+    assert "Done:" in window.status.text()
+    assert "No δg surface at the isovalue 0.3000 a.u." in window.status.text()
+    assert f"{window.grid.dg_inter.max():.4g} a.u." in window.status.text()
+
+    window.show_check.setChecked(False)
+    assert "No δg surface" not in window.status.text()
+    window.show_check.setChecked(True)
+    window.iso_spin.setValue(0.005)
+    assert "igmh_surface" in context.plotter.actors
+    assert "No δg surface" not in window.status.text()
+    window.close()

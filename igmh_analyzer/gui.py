@@ -241,6 +241,7 @@ class IgmhDialog(QDialog):
         self.path = ""
         self._digest = None  # of the file content that self.wfn was read from
         self.grid = None
+        self._grid_status = ""
         self._molecule = None
         self._molecule_actors = {}
         self._overlay_actors = {_OVERLAY}
@@ -798,7 +799,7 @@ class IgmhDialog(QDialog):
         self.export_button.setEnabled(True)
         self.cube_button.setEnabled(True)
         nx, ny, nz = grid.shape
-        self.status.setText(
+        self._grid_status = (
             f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
             f"{len(grid.fragments)} fragment(s))."
         )
@@ -866,6 +867,8 @@ class IgmhDialog(QDialog):
                 pass
 
     def draw(self):
+        if self.grid is not None:
+            self.status.setText(self._grid_status)
         plotter = self.context.plotter
         if plotter is None:
             return
@@ -894,6 +897,13 @@ class IgmhDialog(QDialog):
                 render=False,
             )
             self._overlay_actors = (set(plotter.actors) - before) | {_OVERLAY}
+        else:
+            top = float(igmh.field_array(self.grid, self.settings["quantity"]).max())
+            self.status.setText(
+                f"{self._grid_status} No δg surface at the isovalue "
+                f"{self.settings['isovalue']:.4f} a.u.; the largest value on the "
+                f"grid is {top:.4g} a.u."
+            )
         plotter.render()
 
     def open_scatter(self):
