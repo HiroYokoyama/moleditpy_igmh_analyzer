@@ -14,8 +14,17 @@ its dimer, and benzene) made with ORCA 6.1.1:
 
 The automated tests verify Hirshfeld weights (Σ w_i = 1) and their analytical
 gradients against finite differences, automatic fragment partitioning, δg_total ≥ δg_inter,
-and atomic contribution sum rules (Σ % = 100%). None of them needs or contains
-output of Multiwfn.
+and atomic contribution sum rules (Σ % = 100%). None of these needs or contains
+output of Multiwfn. `test_metal_complexes.py` compares two sums per complex with Multiwfn, see below.
+
+## Metal complexes
+
+`metal_complexes/` holds compressed `.wfn` files of ten common complexes in idealized
+geometries, one for each element whose free-atom density is calculated with the occupations of its
+ground state. They were made with ORCA 6.1.1 and `orca_2aim`: PBE0/def2-SVP for the Mn, Fe
+and Ni complexes, and PBE with DKH and DKH-def2-SVP for the others, with SARC-DKH-TZVP on Y, Tc, Re,
+Os, Ir and Np. `reference.json` holds, for every third point of the grid that Multiwfn chose, the sums
+of its δg_inter and δg_total times the volume per point.
 
 ## Notice: comparison with Multiwfn
 
@@ -64,6 +73,26 @@ Quantitative check against Multiwfn binary output on identical cube grids across
 | `UO2F2···H2O` (`1-5` / `6-8`, U Z=92, PBE/SARC-DKH+def2-SVP) | 53×50×50 (0.219) | 0.1923 / 0.1934 | 0.55% | 0.99854 | 0.99972 |
 
 Across all nine test systems — including 5d transition-metal (Au), 4f lanthanide (Ce), 5f actinide (U), open-shell (CH₂), and ECP+EDF (HI) wavefunctions — δg_inter agrees with Multiwfn within 0.1–1.8% in integral (0.37% for water dimer; 0.55–0.86% for the Au, Ce, and U complexes) with correlations 0.9982–0.99996, and sign(λ₂)ρ integrals agree to 5–6 significant figures (e.g. -18.562879 vs -18.562874 for water dimer). No parameters were fitted to Multiwfn output, which was used only as a validation reference. (Earlier spherically averaged RHF densities gave a δg_inter integral about 12% low, and the product-rule plus sign instead of the erratum minus sign gave 0.184 / 0.0238 / 0.649 on the same water-dimer grid.)
+
+The ten metal complexes, with the metal as one fragment and the ligands as the other, on the full grid of
+Multiwfn 3.8(dev), update of 8 December 2024 (without points within 0.05 bohr of a nucleus):
+
+| Complex | Metal | Grid (spacing, bohr) | δg_inter integral (plugin / Multiwfn) | Rel. diff | δg_inter corr | δg_total corr |
+|---|---|---|---:|---:|---:|---:|
+| [Mn(H₂O)₆]²⁺ | Mn | 51×51×51 (0.289) | 0.8493 / 0.8569 | 0.88% | 0.99986 | 0.99993 |
+| Ferrocene | Fe | 53×55×46 (0.229) | 1.6846 / 1.6934 | 0.52% | 0.99992 | 0.99985 |
+| [Co(CN)₆]³⁻ | Co | 51×51×51 (0.311) | 1.8908 / 1.9030 | 0.64% | 0.99985 | 0.99939 |
+| Ni(CO)₄ | Ni | 51×51×51 (0.210) | 1.6151 / 1.6266 | 0.71% | 0.99979 | 0.99916 |
+| YCl₃ | Y | 69×75×26 (0.161) | 0.8321 / 0.8365 | 0.53% | 0.99925 | 0.99926 |
+| TcO₄⁻ | Tc | 51×51×51 (0.155) | 2.5224 / 2.5302 | 0.31% | 0.99921 | 0.99923 |
+| ReO₄⁻ | Re | 51×51×51 (0.155) | 2.7663 / 2.7726 | 0.23% | 0.99931 | 0.99932 |
+| OsO₄ | Os | 51×51×51 (0.155) | 2.8558 / 2.8663 | 0.37% | 0.99947 | 0.99948 |
+| [IrCl₆]³⁻ | Ir | 51×51×51 (0.258) | 2.1598 / 2.2026 | 1.94% | 0.99996 | 0.99993 |
+| NpF₆ | Np | 51×51×51 (0.230) | 2.3983 / 2.4330 | 1.42% | 0.99993 | 0.99989 |
+
+Up to version 0.1.6 the free-atom densities of these ten metals were those of excited states, and the
+difference was up to 8.7%. The integral alone does not show this for Ir (+1.4%) and Np (-0.1%), where
+the change is within the general difference between the two programs.
 
 Multiwfn and the IGMH method ask to be cited wherever they are used:
 

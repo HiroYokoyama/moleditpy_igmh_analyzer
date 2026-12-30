@@ -56,8 +56,12 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   dimer test fixture (same grid, fragments 1-3 / 4-6): δg_inter
   integral 0.0809 vs 0.0812, max 0.0345 vs 0.0349, correlation
   0.99991; δg_total integral 1.718 vs 1.720, correlation 0.99999;
-  sign(λ₂)ρ agrees exactly. See tests/README.md.
-
+  sign(λ₂)ρ agrees exactly.
+- Validation for transition metals and actinides: ten common complexes
+  (among them ferrocene, Ni(CO)₄, [Mn(H₂O)₆]²⁺ and OsO₄), metal against ligands on the
+  grid of Multiwfn 3.8(dev). The δg_inter integrals differ by 0.2–1.9 %,
+  with correlations of 0.9992 or better. The tests repeat this comparison
+  on a part of the grid. See tests/README.md.
 - Atomic δg_inter contributions are split at each grid point in two steps.
   δg_inter is first shared among the pairs of fragments in proportion to
   |∇ρ_A| + |∇ρ_B| − |∇ρ_A + ∇ρ_B|. The share of each pair is then divided
