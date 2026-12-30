@@ -46,7 +46,8 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   lanthanides 57–71 and actinides 89–103: UB3LYP/SARC-DKH, with U and Np
   at ROHF/SARC-DKH; scalar relativistic SFX2C-1e for Z > 18 in place of
   DKH2), with Mn, Fe, Co, Ni, Y, Tc, Ce, Hf, W, Re, Os, Ir and Np in the
-  occupations of their ground states. The calculated densities are in
+  occupations of their ground states, and La in the lowest SCF solution
+  found. The calculated densities are in
   `igmh_analyzer/free_atom_densities.npz` and are interpolated, without a
   fit; see `scripts/generate_free_atom_densities.py`.
   For superheavy elements (Z > 103) a documented two-shell Slater-type
@@ -55,9 +56,9 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   update of 8 December 2024, on its own grids: 17 wavefunctions of ORCA, Gaussian, GAMESS and PySCF
   (water dimer, benzene, radicals, MP2, ECP with and without core density, up to seven fragments),
   ten metal complexes and 35 common compounds from KCl to UF₆. The integrals of δg_inter differ by
-  less than 0.4 %, those of LaCl₃ by 0.9 %, with correlations of 0.9998 or better; the atom-pair
-  terms and Hirshfeld charges were compared too, the latter with differences up to 0.026 e (LaCl₃).
-  For La, Ce and Th the difference comes from the electron configuration of the free atom.
+  less than 0.4 %, with correlations of 0.9998 or better; the atom-pair
+  terms and Hirshfeld charges were compared too, the latter with differences up to 0.012 e (ThCl₄).
+  For Ce and Th the difference comes from the electron configuration of the free atom.
   See [tests/README.md](tests/README.md).
 - Atomic δg_inter contributions are split at each grid point in two steps.
   δg_inter is first shared among the pairs of fragments in proportion to

@@ -15,9 +15,9 @@ with open(os.path.join(FOLDER, "reference.json"), encoding="utf-8") as handle:
     REFERENCE = json.load(handle)
 
 
-def test_the_complexes_cover_the_elements_with_ground_state_occupations():
+def test_the_complexes_cover_the_elements_with_a_chosen_state():
     assert {case["metal"] for case in REFERENCE.values()} == {
-        "Mn", "Fe", "Co", "Ni", "Y", "Tc", "Ce", "Hf", "W", "Re", "Os", "Ir", "Np"
+        "Mn", "Fe", "Co", "Ni", "Y", "Tc", "La", "Ce", "Hf", "W", "Re", "Os", "Ir", "Np"
     }  # fmt: skip
 
 

@@ -21,8 +21,9 @@ total spin alone let the SCF stop in an excited state, for example
 3d7 4s1 instead of 3d6 4s2 for Fe, 0.124 Eh higher, or, for Ce, Hf and
 W, in a mixture of configurations.
 
-La is not fixed, and its density (6s 1.95, 5d 1.05) is not that of the
-lowest SCF solution: one with 6s 1.69 and 5d 1.31 is 0.0041 Eh lower.
+La is not fixed. The script starts its SCF from several densities and
+takes the lowest solution (6s 1.69, 5d 1.31). The first one (6s 1.95,
+5d 1.05), used up to version 0.1.9, is 0.0041 Eh higher.
 See "La, Ce and Th" in `tests/README.md`.
 
 ## Superheavy elements (Z > 103)

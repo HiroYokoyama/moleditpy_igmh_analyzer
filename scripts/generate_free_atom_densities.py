@@ -292,6 +292,10 @@ GROUND_STATES = {
     77: (7, 0),
     93: (1, 4),
 }
+#: Number of further SCF runs from mixed orbitals, of which the lowest solution is
+#: used. The first SCF of La ends in a state (6s 1.95, 5d 1.05) 0.0041 Eh above
+#: the lowest one (6s 1.69, 5d 1.31).
+FURTHER_STARTS = {57: 4}
 #: Real d orbitals for n electrons of one spin. d^2 (e_g) and d^3 (t_2g) are pure
 #: F terms this way.
 D_ORBITALS = {
@@ -362,6 +366,36 @@ def check_populations(z, mol, dm):
         raise RuntimeError(f"Z={z}: s, p, d, f electrons {found}, expected {wanted}")
 
 
+def lowest_solution(mf, starts):
+    """Density of the lowest of the converged *mf* and *starts* further SCF runs.
+
+    Each of them starts with the three outermost occupied orbitals of both spins
+    mixed with the nine next ones. *mf* gets the energy of the lowest solution.
+    """
+    dm, energy = mf.make_rdm1(), mf.e_tot
+    orbitals, occupations = np.array(mf.mo_coeff), np.array(mf.mo_occ)
+    for seed in range(1, starts + 1):
+        rng = np.random.default_rng(seed)
+        start = []
+        for coefficients, occupied in zip(orbitals, occupations):
+            count = int(occupied.sum())
+            block = slice(count - 3, count + 9)
+            angles = rng.normal(scale=0.4, size=(12, 12))
+            angles -= angles.T
+            unit = np.eye(12)
+            mixed = coefficients.copy()
+            mixed[:, block] = mixed[:, block] @ np.linalg.solve(
+                unit + angles, unit - angles
+            )
+            start.append(mixed[:, :count] @ mixed[:, :count].T)
+        mf.kernel(np.array(start))
+        print(f"#   start {seed}: E={mf.e_tot:.10f}", mf.converged, file=sys.stderr)
+        if mf.converged and mf.e_tot < energy - 1e-6:
+            dm, energy = mf.make_rdm1(), mf.e_tot
+    mf.e_tot = energy
+    return dm
+
+
 def radial_density(z, sym, spin, folder):
     """Calculate one atom and write its density to *folder*."""
     from pyscf import dft, gto, scf
@@ -406,7 +440,7 @@ def radial_density(z, sym, spin, folder):
         mf.kernel(mf.make_rdm1())
     if not mf.converged:
         raise RuntimeError(f"Atomic SCF did not converge for {sym} ({label})")
-    dm = mf.make_rdm1()
+    dm = lowest_solution(mf, FURTHER_STARTS.get(z, 0))
     if isinstance(dm, np.ndarray) and dm.ndim == 3:
         dm = dm[0] + dm[1]
     if z in GROUND_STATES:
