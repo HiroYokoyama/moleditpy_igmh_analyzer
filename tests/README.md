@@ -21,11 +21,11 @@ no test needs Multiwfn itself.
 
 ## Metal complexes
 
-`metal_complexes/` holds compressed `.wfn` files of 13 common complexes in idealized
+`metal_complexes/` holds compressed `.wfn` files of 14 common complexes in idealized
 geometries, one for each element whose free-atom density is calculated with the occupations of its
-ground state. They were made with ORCA 6.1.1 and `orca_2aim`: PBE0/def2-SVP for the Mn, Fe
-and Ni complexes, and PBE with DKH and DKH-def2-SVP for the others, with SARC-DKH-TZVP on Y, Tc, Ce, Hf,
-W, Re, Os, Ir and Np. `reference.json` holds, for every third point of the grid that Multiwfn chose, the sums
+ground state, and one for La. They were made with ORCA 6.1.1 and `orca_2aim`: PBE0/def2-SVP for the Mn, Fe
+and Ni complexes, and PBE with DKH and DKH-def2-SVP for the others, with SARC-DKH-TZVP on Y, Tc, La, Ce,
+Hf, W, Re, Os, Ir and Np. `reference.json` holds, for every third point of the grid that Multiwfn chose, the sums
 of its δg_inter and δg_total times the volume per point.
 
 ## Notice: comparison with Multiwfn
@@ -151,7 +151,7 @@ its normalization.
 | XeF₄ | 1.7320 / 1.7321 | 0.00 | 1.00000 | 0.1392 / 0.1392 | +0.847 / +0.847 | 0.000 |
 | CsCl | 0.1771 / 0.1772 | −0.01 | 1.00000 | 0 / 0 | +0.572 / +0.573 | −0.001 |
 | BaCl₂ | 0.4104 / 0.4104 | −0.01 | 1.00000 | 0.0007 / 0.0007 | +0.887 / +0.888 | −0.001 |
-| LaCl₃ | 0.8995 / 0.9080 | −0.94 | 0.99981 | 0.0206 / 0.0204 | +0.810 / +0.836 | −0.026 |
+| LaCl₃ | 0.9079 / 0.9080 | −0.01 | 1.00000 | 0.0205 / 0.0204 | +0.835 / +0.836 | −0.002 |
 | CeF₄ | 1.4680 / 1.4718 | −0.26 | 0.99992 | 0.0540 / 0.0534 | +0.987 / +0.996 | −0.009 |
 | GdCl₃ | 0.8980 / 0.8979 | 0.00 | 1.00000 | 0.0283 / 0.0283 | +0.756 / +0.757 | −0.001 |
 | LuCl₃ | 0.9146 / 0.9142 | +0.05 | 1.00000 | 0.0367 / 0.0367 | +0.749 / +0.750 | 0.000 |
@@ -169,7 +169,7 @@ its normalization.
 
 - **Hydrogen to krypton:** δg_inter differs by 0.04 % at most, and for most molecules in no digit of the tables. The
   formulas and the recipe of the densities are therefore the same.
-- **Heavier elements:** up to 0.4 % (La: 0.9 %). For La, Ce and Th the cause is the electron configuration of the
+- **Heavier elements:** up to 0.4 %. For Ce and Th the cause is the electron configuration of the
   free atom, see below. For the others a probable reason is that the atoms were not calculated in exactly the same
   way: ANO-RCC replaces UGBS, and SFX2C-1e replaces DKH2.
 - **Ce, Hf and W:** up to version 0.1.8 the densities were those of mixed configurations. They are now those of
@@ -183,9 +183,9 @@ Multiwfn, on every second point of its grid in each direction:
 
 | Free atom (UB3LYP/SARC-DKH) | Valence electrons | Charge of the metal, diff. | δg_inter, diff. (%) | Corr. |
 |---|---|---:|---:|---:|
-| La, used by the plugin | 6s 1.95, 5d 1.05 | −0.026 | −0.97 | 0.99984 |
+| La, used up to version 0.1.9 | 6s 1.95, 5d 1.05 | −0.026 | −0.97 | 0.99984 |
 | La, 5d¹6s² fixed | 6s 2, 5d 1 | −0.030 | −1.11 | 0.99978 |
-| La, lowest SCF solution found | 6s 1.69, 5d 1.31 | −0.002 | −0.02 | 1.00000 |
+| La, lowest SCF solution found, used by the plugin | 6s 1.69, 5d 1.31 | −0.002 | −0.02 | 1.00000 |
 | Th, used by the plugin | 7s 2.00, 6d 2.00 | −0.012 | −0.33 | 0.99998 |
 | Th, another SCF solution | 7s 1.83, 6d 2.17 | 0.000 | +0.03 | 1.00000 |
 | Ce, used by the plugin (4f¹5d¹6s² fixed) | 6s 2, 5d 1, 4f 1 | −0.009 | −0.22 | 0.99993 |
@@ -194,8 +194,9 @@ Multiwfn, on every second point of its grid in each direction:
 - Multiwfn therefore seems to use atoms with mixed s and d shells. This is inferred from its output; its atomic
   densities were not looked at.
 - **La:** the mixed state is the lower one, by 0.0041 Eh (2.6 kcal/mol). It came out of 10 of 12 starting densities, and the
-  state that the plugin uses out of the other two. The plugin's state is closer to 5d¹6s², the ground state known from
-  spectroscopy; the mixed one is the better solution of the recipe.
+  state used up to version 0.1.9 out of the other two. The plugin uses the lower one since 0.2.0, because it is the
+  better solution of the recipe. It is farther from 5d¹6s², the ground state known from spectroscopy, which the
+  plugin keeps for Ce.
 - **Th:** the mixed state is the higher one, by 0.0074 Eh. The plugin's state is that of the ground state 6d²7s².
 - **Ce:** the lowest SCF solution found mixes 4f and 5d instead (4f 1.42, 5d 0.63) and does not agree with
   Multiwfn (+0.050 e).

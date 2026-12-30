@@ -13,7 +13,8 @@ unavailable UGBS; lanthanides 57-71 and actinides 89-103:
 UB3LYP/SARC-DKH except U and Np at ROHF/SARC-DKH; scalar relativistic
 SFX2C-1e for Z > 18 in place of DKH2; unrestricted open shells,
 spherical averaging afterwards; Mn, Fe, Co, Ni, Y, Tc, Ce, Hf, W, Re,
-Os, Ir and Np with the occupations of their ground states). Only that
+Os, Ir and Np with the occupations of their ground states, and La in the
+lowest SCF solution found). Only that
 published recipe was followed: no Multiwfn source code or atomic density
 table was read or copied. scripts/generate_free_atom_densities.py
 calculates them again.
