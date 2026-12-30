@@ -1,7 +1,4 @@
-"""Quantities on every third point of the grids of Multiwfn 3.8(dev), 8 December 2024.
-
-The deviations come from the analytic fit of the free-atom densities, see tests/README.md.
-"""
+"""Quantities on every third point of the grids of Multiwfn 3.8(dev), 8 December 2024."""
 
 import os
 
@@ -51,8 +48,8 @@ def _evaluate(file, origin, spacing, counts, fragments):
 def test_inter_intra_and_sign_agree_with_multiwfn(name):
     *grid, fragments, inter, intra, sign = CASES[name]
     (rho, dg_inter, dg_intra, _, sl2, _), volume = _evaluate(*grid, fragments)
-    assert dg_inter.sum() * volume == pytest.approx(inter, rel=0.015)
-    assert dg_intra.sum() * volume == pytest.approx(intra, rel=0.015, abs=1e-6)
+    assert dg_inter.sum() * volume == pytest.approx(inter, rel=0.001)
+    assert dg_intra.sum() * volume == pytest.approx(intra, rel=0.001, abs=1e-6)
     outer = (rho < 0.2) & (rho > 1e-4)
     assert sl2[outer].sum() * volume == pytest.approx(sign, abs=1e-4)
 
@@ -60,9 +57,9 @@ def test_inter_intra_and_sign_agree_with_multiwfn(name):
 def test_partial_coverage_agrees_with_multiwfn():
     """Atoms 1, 3 / 4, 5 of the dimer; Multiwfn leaves the other two out of delta-g."""
     (_, inter, *_), volume = _evaluate(*_DIMER, "1,3; 4,5")
-    assert inter.sum() * volume == pytest.approx(0.07679, rel=0.015)
+    assert inter.sum() * volume == pytest.approx(0.07679, rel=0.001)
     (_, total, *_), volume = _evaluate(*_DIMER, "1; 3; 4; 5")
-    assert total.sum() * volume == pytest.approx(0.07679 + 0.81040, rel=0.015)
+    assert total.sum() * volume == pytest.approx(0.07679 + 0.81040, rel=0.001)
 
 
 @pytest.mark.parametrize("pair, reference", [("3; 4", 0.067349), ("1; 4", 0.029520)])

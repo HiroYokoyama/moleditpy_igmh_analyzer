@@ -1,6 +1,6 @@
-"""Regenerate the free-atom density coefficients in promolecular.py.
+"""Regenerate igmh_analyzer/free_atom_densities.npz, the radial free-atom densities.
 
-Provenance: the coefficients are computed here, not copied from any
+Provenance: the densities are computed here, not copied from any
 published table.  The computational recipe follows the one published
 in the Multiwfn manual, section 6.3 ("Detail of built-in atomic
 densities"), for its built-in spherically averaged free-atom
@@ -27,17 +27,8 @@ density below is calculated from scratch with PySCF:
   density spherically averaged afterwards (302-point Lebedev
   angular quadrature).
 
-Each radial density is fitted by non-negative least squares to
-rho(r) = sum_k c_k r**p_k exp(-r/zeta_k), p_k in {0, 2}, with
-relative-error weighting across the full 0 <= r <= 14.1 bohr grid
-(including the r = 0 nuclear cusp, emphasized valence accuracy over
-1.0 <= r <= 6.5 bohr, and tail control beyond 8 bohr; p = 2 shell
-terms are restricted to zeta >= 0.05 bohr so every element has
-rho(0) > 0 and drho/dr <= 0 everywhere), and renormalized so each
-element integrates to exactly Z electrons.
-
-Requires PySCF and SciPy (development only; neither is a runtime
-dependency of the plugin).  PySCF is Apache-2.0 licensed:
+Requires PySCF (development only, not a runtime dependency of the
+plugin).  PySCF is Apache-2.0 licensed:
 Sun et al., J. Chem. Phys. 153, 024109 (2020);
 WIREs Comput. Mol. Sci. 8, e1340 (2018).
 Method/basis references: B3LYP, Becke, J. Chem. Phys. 98, 5648
@@ -49,21 +40,26 @@ Chem. A 109, 6575-6579 (2005) and J. Phys. Chem. A 112,
 031104 (2009).  Recipe source: Multiwfn manual section 6.3,
 http://sobereva.com/multiwfn/manual/sec-6-3-detail-of-built-in-atomic-densities/
 
-Usage: python scripts/generate_free_atom_densities.py [Z ...] > table.py
-then paste the output into _FREE_ATOM_TERMS in promolecular.py.
-Set FREE_ATOM_RAW_DIR to also store per-element raw radial densities
-(r in bohr, rho in e/bohr^3); the combined raw data shipped in
-scripts/free_atom_radial_densities.npz can be refitted without PySCF:
-python scripts/generate_free_atom_densities.py --refit [Z ...]
-With no arguments all Z = 1..103 are generated; per-element method
-and convergence are reported on stderr.
+Usage, one element independent of the others:
+python scripts/generate_free_atom_densities.py raw_parts [Z ...]
+python scripts/generate_free_atom_densities.py --merge raw_parts
+The first command calculates the elements (without numbers all of
+Z = 1..103) and writes one file each to the folder raw_parts; method and
+energy are reported on stderr. The second one puts them into
+igmh_analyzer/free_atom_densities.npz (r in bohr, rho in e/bohr^3).
 """
 
 import os
 import sys
 
 import numpy as np
-from scipy.optimize import nnls
+
+DENSITIES = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..",
+    "igmh_analyzer",
+    "free_atom_densities.npz",
+)
 
 SYMBOLS = [
     "H",
@@ -278,8 +274,9 @@ SPINS = [
 ]
 #: (d, f) electrons, beside s^2, of ground states that an SCF without control of
 #: the occupations misses: with the same 2S it ends in an excited state, d^(k+1)
-#: s^1 or, for Y, a mixture with s^2 p^1. These atoms are calculated in SO(3)
-#: symmetry with fixed occupations.
+#: s^1 or, for Y, a mixture with s^2 p^1. For Ce, Hf and W it ends in a mixture of
+#: configurations, for example 4f^1.4 5d^0.6 for Ce. These atoms are calculated in
+#: SO(3) symmetry with fixed occupations.
 GROUND_STATES = {
     25: (5, 0),
     26: (6, 0),
@@ -287,6 +284,9 @@ GROUND_STATES = {
     28: (8, 0),
     39: (1, 0),
     43: (5, 0),
+    58: (1, 1),
+    72: (2, 0),
+    74: (4, 0),
     75: (5, 0),
     76: (6, 0),
     77: (7, 0),
@@ -299,12 +299,9 @@ D_ORBITALS = {
     1: ("d+0",),
     2: ("d+0", "d+2"),
     3: ("d-2", "d-1", "d+1"),
+    4: ("d-2", "d-1", "d+1", "d+2"),
     5: ("d-2", "d-1", "d+0", "d+1", "d+2"),
 }
-#: Decay lengths (bohr) for p=0 cusp terms (down to Z=103 1s core) and
-#: p=2 shell terms (zeta >= 0.05 bohr to keep drho/dr <= 0 near the nucleus).
-ZETAS_P0 = np.geomspace(0.002, 1.5, 48)
-ZETAS_P2 = np.geomspace(0.05, 1.2, 30)
 TRANSITION_METALS = set(range(21, 31)) | set(range(39, 49)) | set(range(72, 81))
 LANTHANIDES_ACTINIDES = set(range(57, 72)) | set(range(89, 104))
 
@@ -329,6 +326,8 @@ def ground_state_occupations(z):
         s, p, d, f = 3, 2, 0, 0
     elif z < 55:
         s, p, d, f = 4, 3, 1, 0
+    elif z < 72:
+        s, p, d, f = 5, 4, 2, 0
     elif z < 87:
         s, p, d, f = 5, 4, 2, 1
     else:
@@ -363,7 +362,8 @@ def check_populations(z, mol, dm):
         raise RuntimeError(f"Z={z}: s, p, d, f electrons {found}, expected {wanted}")
 
 
-def radial_density(z, sym, spin):
+def radial_density(z, sym, spin, folder):
+    """Calculate one atom and write its density to *folder*."""
     from pyscf import dft, gto, scf
     from pyscf.dft.LebedevGrid import MakeAngularGrid_302
     from pyscf.x2c.sfx2c1e import sfx2c1e
@@ -425,71 +425,41 @@ def radial_density(z, sym, spin):
         f"# {sym} Z={z} {label} spin={spin} E={mf.e_tot:.10f} converged",
         file=sys.stderr,
     )
-    raw_dir = os.environ.get("FREE_ATOM_RAW_DIR")
-    if raw_dir:
-        os.makedirs(raw_dir, exist_ok=True)
-        np.savez_compressed(
-            os.path.join(raw_dir, f"{z:03d}_{sym}.npz"),
-            r=rs,
-            rho=rho,
-            method=label,
-            spin=spin,
-            energy=mf.e_tot,
-        )
-    return rs, rho
+    os.makedirs(folder, exist_ok=True)
+    np.savez_compressed(
+        os.path.join(folder, f"{z:03d}_{sym}.npz"),
+        r=rs,
+        rho=rho,
+        method=label,
+        spin=spin,
+        energy=mf.e_tot,
+    )
 
 
-def fit_terms(z, rs, rho):
-    design = np.hstack(
-        [
-            np.exp(-rs[:, None] / ZETAS_P0[None, :]),
-            (rs**2)[:, None] * np.exp(-rs[:, None] / ZETAS_P2[None, :]),
-        ]
-    )
-    base = 1.0 / (rho + 1e-6)
-    mult = np.where((rs >= 1.0) & (rs <= 6.5), 4.0, 1.0)
-    weight = np.where(rs > 8.0, 0.5 / (rho + 1e-8), base * mult)
-    coef, _ = nnls(design * weight[:, None], rho * weight, maxiter=20000)
-    n0 = len(ZETAS_P0)
-    terms = []
-    for i, c in enumerate(coef):
-        if c <= 0:
-            continue
-        if i < n0:
-            terms.append((0, float(c), float(ZETAS_P0[i])))
-        else:
-            terms.append((2, float(c), float(ZETAS_P2[i - n0])))
-    integral = sum(
-        4.0 * np.pi * c * (2.0 * zeta**3 if p == 0 else 24.0 * zeta**5)
-        for p, c, zeta in terms
-    )
-    scale = z / integral
-    return [(p, c * scale, zeta) for p, c, zeta in terms]
+def merge(folder):
+    """Replace the elements of DENSITIES that *folder* holds."""
+    with np.load(DENSITIES) as stored:
+        table = {name: stored[name] for name in stored.files}
+    for name in sorted(os.listdir(folder)):
+        z = int(name.split("_")[0])
+        with np.load(os.path.join(folder, name)) as part:
+            if not np.array_equal(part["r"], table["r"]):
+                raise ValueError(f"{name}: another radial grid")
+            for key in ("rho", "method", "spin", "energy"):
+                table[f"{key}_Z{z}"] = part[key]
+    np.savez_compressed(DENSITIES, **table)
 
 
 def main(argv):
-    # --refit [raw.npz] [Z ...]: refit from stored raw radial densities
-    # (scripts/free_atom_radial_densities.npz: shared r grid in bohr,
-    # rho_Z<z> in e/bohr^3, method_Z<z> label) without rerunning PySCF.
-    refit = None
-    if argv and argv[0] == "--refit":
-        argv = argv[1:]
-        path = "scripts/free_atom_radial_densities.npz"
-        if argv and not argv[0].isdigit():
-            path, argv = argv[0], argv[1:]
-        refit = np.load(path)
-    wanted = [int(a) for a in argv] or list(range(1, 104))
-    for z in wanted:
-        sym, spin = SYMBOLS[z - 1], SPINS[z - 1]
-        if refit is not None:
-            rs, rho = refit["r"], refit[f"rho_Z{z}"]
-        else:
-            rs, rho = radial_density(z, sym, spin)
-        terms = fit_terms(z, rs, rho)
-        print(f"    {z}: (  # {sym}")
-        for power, c, zeta in terms:
-            print(f"        ({power}, {c:.11g}, {zeta:.11g}),")
-        print("    ),")
+    if len(argv) == 2 and argv[0] == "--merge":
+        merge(argv[1])
+        return
+    if not argv or argv[0].startswith("-") or argv[0].isdigit():
+        sys.exit(
+            "usage: generate_free_atom_densities.py FOLDER [Z ...] | --merge FOLDER"
+        )
+    for z in [int(a) for a in argv[1:]] or range(1, 104):
+        radial_density(z, SYMBOLS[z - 1], SPINS[z - 1], argv[0])
 
 
 if __name__ == "__main__":

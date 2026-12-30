@@ -25,7 +25,7 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
 
 1. Generate a `.wfn` or `.wfx` file (e.g. `orca_2aim name` for ORCA, `Output=WFN`/`Output=WFX` for Gaussian).
 2. Choose **Analysis ▸ Wavefunction ▸ IGMH Analyzer...** in MoleditPy.
-3. Click **Open WFN/WFX File...** — fragments are auto-detected from covalent connectivity (e.g. `1-3; 4-6`) and can be edited freely.
+3. Click **Open WFN/WFX File...** — fragments are auto-detected from the bonds between the atoms (e.g. `1-3; 4-6`) and can be edited freely.
 4. Click **Calculate IGMH Grid**, then switch between δg_inter, δg_intra, and δg_total, adjust isovalue/colors/opacity interactively, or open **2D Scatter Plot...**.
 
 ## Notes
@@ -45,21 +45,19 @@ color-mapped 3D isosurfaces colored by sign(λ₂)ρ, plots interactive
   transition metals: UHF/ANO-RCC in place of the unavailable UGBS;
   lanthanides 57–71 and actinides 89–103: UB3LYP/SARC-DKH, with U and Np
   at ROHF/SARC-DKH; scalar relativistic SFX2C-1e for Z > 18 in place of
-  DKH2), each integrating to exactly Z electrons. Mn, Fe, Co, Ni, Y, Tc,
-  Re, Os, Ir and Np are calculated with the occupations of their ground
-  states. The raw radial densities
-  are stored in `scripts/free_atom_radial_densities.npz` and can be
-  refitted without PySCF; see `scripts/generate_free_atom_densities.py`.
+  DKH2), with Mn, Fe, Co, Ni, Y, Tc, Ce, Hf, W, Re, Os, Ir and Np in the
+  occupations of their ground states. The calculated densities are in
+  `igmh_analyzer/free_atom_densities.npz` and are interpolated, without a
+  fit; see `scripts/generate_free_atom_densities.py`.
   For superheavy elements (Z > 103) a documented two-shell Slater-type
   fallback is used.
 - Validation: δg_inter, δg_intra, δg_total and sign(λ₂)ρ were compared with Multiwfn 3.8(dev),
   update of 8 December 2024, on its own grids: 17 wavefunctions of ORCA, Gaussian, GAMESS and PySCF
   (water dimer, benzene, radicals, MP2, ECP with and without core density, up to seven fragments),
   ten metal complexes and 35 common compounds from KCl to UF₆. The integrals of δg_inter differ by
-  up to 2.7 % (Li₂), with correlations of 0.995 or better; the atom-pair terms and Hirshfeld charges were
-  compared too, the latter with differences up to 0.065 e (LaCl₃). Most of the deviation comes from
-  the analytic fit of the free-atom densities; sign(λ₂)ρ, which does not use them, agrees to the
-  digits of the cube files. See [tests/README.md](tests/README.md).
+  less than 0.4 %, those of LaCl₃ by 0.9 %, with correlations of 0.9998 or better; the atom-pair
+  terms and Hirshfeld charges were compared too, the latter with differences up to 0.026 e (LaCl₃).
+  See [tests/README.md](tests/README.md).
 - Atomic δg_inter contributions are split at each grid point in two steps.
   δg_inter is first shared among the pairs of fragments in proportion to
   |∇ρ_A| + |∇ρ_B| − |∇ρ_A + ∇ρ_B|. The share of each pair is then divided
