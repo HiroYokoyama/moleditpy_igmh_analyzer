@@ -194,7 +194,7 @@ Multiwfn, on every second point of its grid in each direction:
 - Multiwfn therefore seems to use atoms with mixed s and d shells. This is inferred from its output; its atomic
   densities were not looked at.
 - **La:** the mixed state is the lower one, by 0.0041 Eh (2.6 kcal/mol). It came out of 10 of 12 starting densities, and the
-  state used up to version 0.1.9 out of the other two. The plugin uses the lower one since 0.1.10, because it is the
+  state used up to version 0.1.9 out of the other two. The plugin uses the lower one since 0.2.0, because it is the
   better solution of the recipe. It is farther from 5d¹6s², the ground state known from spectroscopy, which the
   plugin keeps for Ce.
 - **Th:** the mixed state is the higher one, by 0.0074 Eh. The plugin's state is that of the ground state 6d²7s².
