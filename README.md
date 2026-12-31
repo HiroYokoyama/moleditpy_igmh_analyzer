@@ -36,10 +36,12 @@ adenine–thymine pairs (methylated, 72 atoms), B3LYP-D3(BJ)/def2-SVP on an r2SC
 - δg definitions follow Lu & Chen (2022): δg_total = Σᵢ|∇ρᵢᴴ| − |∇ρ|,
   δg_inter = Σ_A|∇ρ_A| − |∇ρ| (scalar gradient magnitudes), and
   δg_intra = δg_total − δg_inter. The atomic gradient uses the
-  published special form ∇ρᵢᴴ := wᵢ∇ρ − ρ∇wᵢ (erratum, ChemRxiv
-  2022, doi:10.26434/chemrxiv-2022-g1m34), a defined descriptor rather
-  than the product-rule gradient of wᵢρ; the sum rule
-  Σᵢ∇ρᵢᴴ = ∇ρ still holds.
+  form ∇ρᵢᴴ := wᵢ∇ρ − ρ∇wᵢ. Eqs. 7 and 9 of the paper print the
+  product rule, with a plus sign. According to the erratum (Eq. 2,
+  ChemRxiv 2022, doi:10.26434/chemrxiv-2022-g1m34) the results of the
+  paper were calculated with the minus sign. It is not the gradient of
+  wᵢρ, but shows interactions better, and the authors keep it as the
+  definition of IGMH. The sum rule Σᵢ∇ρᵢᴴ = ∇ρ still holds.
 - Hirshfeld weights use spherically averaged free-atom densities for
   H–Lr (Z = 1–103, all 103 elements through the full actinide series)
   computed independently for this plugin with PySCF, following the recipe
@@ -67,9 +69,12 @@ adenine–thymine pairs (methylated, 72 atoms), B3LYP-D3(BJ)/def2-SVP on an r2SC
   δg_inter is first shared among the pairs of fragments in proportion to
   |∇ρ_A| + |∇ρ_B| − |∇ρ_A + ∇ρ_B|. The share of each pair is then divided
   equally between its two fragments, and among the atoms of each in proportion
-  to the atom-pair terms |∇ρᵢᴴ| + |∇ρⱼᴴ| − |∇ρᵢᴴ + ∇ρⱼᴴ| of Lu & Chen, summed
-  over the atoms j of the other fragment. The contributions sum to the
-  integrated δg_inter; they are not the atom-pair indices themselves.
+  to the atom-pair terms |∇ρᵢᴴ| + |∇ρⱼᴴ| − |∇ρᵢᴴ + ∇ρⱼᴴ| of Lu & Chen (Eqs. 10
+  and 11), summed over the atoms j of the other fragment. The contributions
+  sum to the integrated δg_inter. They are not the index δG_atom of the paper
+  (Eq. 14), which adds the integrated pair terms without this scaling and does
+  not sum to δg_inter. In the water dimer the percentages of the atoms differ
+  by up to 3 points between the two.
 - Atoms left out of every fragment contribute nothing, and with such partial
   coverage δg_intra is only the remainder max(δg_total − δg_inter, 0), not a
   within-fragment δg. A single fragment gives δg_inter = 0 by definition.
