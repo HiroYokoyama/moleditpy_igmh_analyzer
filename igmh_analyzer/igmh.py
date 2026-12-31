@@ -359,8 +359,9 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None, axes=N
     dg_frag(A, B) = |grad_A| + |grad_B| - |grad_A + grad_B|, then distributes
     each pair's share 50/50 across atoms of A and B using the symmetric
     atom-pair weights dg_pair(i, j) = |grad_h_i| + |grad_h_j| - |grad_h_i + grad_h_j|
-    (Lu & Chen 2022, Eq. 10).  For any two-fragment system this reduces
-    identically to the pairwise Eq. 10 formula with an exact 50/50 split; in
+    (Lu & Chen 2022, integrand of Eq. 10, with Eq. 11).  The scaling to dg_inter
+    at each point is not part of the paper: its atomic index (Eq. 14) is the plain
+    sum of the integrated pair terms and does not add up to dg_inter.  In
     3+ fragment systems any spectator fragment with zero or non-opposing net
     gradient contributes strictly zero, unassigned atoms contribute zero, and
     atomic contributions sum to the integrated dg_inter.  With partial
