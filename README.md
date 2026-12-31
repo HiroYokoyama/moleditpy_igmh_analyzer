@@ -103,16 +103,23 @@ validation reference, never as a source of parameters.
 - T. Lu, "A comprehensive electron wavefunction analysis toolbox
   for chemists, Multiwfn", *J. Chem. Phys.* **161**, 082503 (2024).
   [doi:10.1063/5.0216272](https://doi.org/10.1063/5.0216272)
-- Free-atom densities: computed with PySCF (Sun et al.,
-  *J. Chem. Phys.* **153**, 024109 (2020), Apache-2.0) following the
-  recipe in Multiwfn manual section 6.3; basis sets cc-pVQZ
-  (Dunning, *J. Chem. Phys.* **90**, 1007–1023 (1989)), ANO-RCC
-  (groups 1 and 2: Roos et al., *Theor. Chem. Acc.* **111**, 345–351 (2004);
-  other main-group elements: *J. Phys. Chem. A* **108**, 2851–2858 (2004);
-  transition metals: *J. Phys. Chem. A* **109**, 6575–6579 (2005)), and
-  SARC-DKH (Pantazis and Neese; lanthanides: *J. Chem. Theory Comput.* **5**,
-  2229–2238 (2009); actinides: *J. Chem. Theory Comput.* **7**, 677–684 (2011)). See
+- Free-atom densities: computed with PySCF (Apache-2.0) following the
+  recipe in Multiwfn manual section 6.3; see
   `scripts/generate_free_atom_densities.py`.
+  - PySCF: Sun et al., *J. Chem. Phys.* **153**, 024109 (2020).
+    [doi:10.1063/5.0006074](https://doi.org/10.1063/5.0006074)
+  - cc-pVQZ: Dunning, *J. Chem. Phys.* **90**, 1007–1023 (1989).
+    [doi:10.1063/1.456153](https://doi.org/10.1063/1.456153)
+  - ANO-RCC, groups 1 and 2: Roos et al., *Theor. Chem. Acc.* **111**,
+    345–351 (2004). [doi:10.1007/s00214-003-0537-0](https://doi.org/10.1007/s00214-003-0537-0)
+  - ANO-RCC, other main-group elements: Roos et al., *J. Phys. Chem. A*
+    **108**, 2851–2858 (2004). [doi:10.1021/jp031064+](https://doi.org/10.1021/jp031064%2B)
+  - ANO-RCC, transition metals: Roos et al., *J. Phys. Chem. A* **109**,
+    6575–6579 (2005). [doi:10.1021/jp0581126](https://doi.org/10.1021/jp0581126)
+  - SARC-DKH, lanthanides: Pantazis and Neese, *J. Chem. Theory Comput.*
+    **5**, 2229–2238 (2009). [doi:10.1021/ct900090f](https://doi.org/10.1021/ct900090f)
+  - SARC-DKH, actinides: Pantazis and Neese, *J. Chem. Theory Comput.*
+    **7**, 677–684 (2011). [doi:10.1021/ct100736b](https://doi.org/10.1021/ct100736b)
 
 ## License
 
