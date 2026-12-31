@@ -32,12 +32,22 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import PLUGIN_VERSION, igmh, promolecular, settings
+from . import PLUGIN_VERSION, _same_file, igmh, promolecular, settings
+from .results import (
+    CUBE_NOTE,
+    has_orbitals,
+    is_result_file,
+    load_results,
+    read_cube_pair,
+    save_results,
+)
+from .results_button import ResultsButton
 from .scatter_window import ScatterWindow
 from .wavefunction import BOHR_TO_ANGSTROM, WfnError, read_wfn
 from .workers import retire
 
 _LOG = logging.getLogger(__name__)
+_RESULTS = "IGMH Analyzer"
 _OVERLAY = "igmh_surface"
 _SURFACE_KEYS = frozenset(
     {
@@ -252,6 +262,7 @@ class IgmhDialog(QDialog):
         self.settings = settings.load_settings()
         self.wfn = None
         self.path = ""
+        self.results_for = None  # the file that the host had open with these results
         self._digest = None  # of the file content that self.wfn was read from
         self.grid = None
         self._grid_status = ""
@@ -459,6 +470,15 @@ class IgmhDialog(QDialog):
         )
         self.cube_button.setMenu(cube_menu)
         bottom.addWidget(self.cube_button)
+        self.results_button = ResultsButton(
+            self,
+            "IGMH Analyzer",
+            "igmh",
+            self.load_file,
+            self._say,
+            ("δg", "sign(λ₂)ρ"),
+        )
+        bottom.addWidget(self.results_button)
         bottom.addStretch(1)
         layout.addLayout(bottom)
 
@@ -603,20 +623,64 @@ class IgmhDialog(QDialog):
             self.opening = False
         return True
 
-    def load_file(self, path, expected=None, fragments_text=None, reread=False):
+    def _say(self, text):
+        self.status.setText(text)
+
+    def is_busy(self):
+        return self._worker is not None
+
+    def results_writer(self):
+        """A function that saves the present result to a path, or None."""
+        wfn, grid = self.wfn, self.grid
+        if wfn is None or grid is None:
+            return None
+        options = {key: self.settings[key] for key in _PROJECT_KEYS}
+        if has_orbitals(wfn):
+            options["grid_spacing"] = grid.spacing
+            options["grid_margin"] = self.margin_spin.value()
+        data = {"settings": options}
+
+        def write(path):
+            save_results(path, _RESULTS, igmh.to_results(wfn, grid, data))
+            if self.wfn is wfn and _same_file(path, self.path):
+                self._digest = file_digest(path)
+
+        return write
+
+    def load_cubes(self, paths):
+        """Show the δg and sign(λ₂)ρ cubes *paths*; WfnError if they do not fit."""
+        delta_g, sign = read_cube_pair(paths, "δg")
+        names = " ".join(os.path.basename(path) for path in paths)
+        quantity = igmh.cube_quantity(f"{names} {delta_g.comment}")
+        self.load_file(paths[0], saved=igmh.cube_results(delta_g, sign, quantity))
+
+    def load_file(
+        self, path, expected=None, fragments_text=None, reread=False, saved=None
+    ):
         """Read *path* and show its molecule in a new document.
+
+        It is a wavefunction or a result file, unless *saved* has its content.
 
         The document stays if *expected*, its molecule, is given, or if *reread*
         and the file still holds the molecule that is shown.
         """
         digest = file_digest(path)
+        kind = "results" if is_result_file(path) else "wavefunction"
         try:
-            wfn = igmh.validate_wavefunction(read_wfn(path))
-        except (OSError, WfnError) as exc:
+            if saved is None and is_result_file(path):
+                saved = load_results(path, _RESULTS)
+            wfn = read_wfn(path) if saved is None else saved.wfn
+            if saved is None or has_orbitals(wfn):
+                igmh.validate_wavefunction(wfn)
+            grid = None if saved is None else igmh.from_results(saved)
+        except (OSError, WfnError, MemoryError) as exc:
             QMessageBox.critical(
-                self, "IGMH Analyzer", f"Could not read wavefunction:\n{exc}"
+                self, "IGMH Analyzer", f"Could not read {kind}:\n{exc}"
             )
             return False
+        if grid is not None:
+            fragments_text = igmh.format_fragments(grid.fragments)
+        reread = reread or grid is not None
         molecule = build_molecule(wfn)
         if reread:
             if same_geometry(molecule, self.context.current_molecule):
@@ -638,13 +702,22 @@ class IgmhDialog(QDialog):
         self.path = path
         self._digest = digest
         self.grid = None
+        self.results_for = None
         self.table.setRowCount(0)
-        self.calc_button.setEnabled(True)
-        self.auto_frag_button.setEnabled(True)
+        orbitals = has_orbitals(wfn)
+        for widget in (
+            self.calc_button,
+            self.auto_frag_button,
+            self.frag_edit,
+            self.spacing_spin,
+            self.margin_spin,
+            self.qty_choice,
+        ):
+            widget.setEnabled(orbitals)  # cube files hold one quantity
         self.scatter_button.setEnabled(False)
         self.export_button.setEnabled(False)
         self.cube_button.setEnabled(False)
-        missing = wfn.missing_cores()
+        missing = wfn.missing_cores() if orbitals else []
         ecp_note = ""
         if missing:
             names = ", ".join(f"{wfn.symbols[i]}{i + 1}" for i in missing)
@@ -656,7 +729,7 @@ class IgmhDialog(QDialog):
         self._electron_note = f" Warning: {note}" if note else ""
         self.file_label.setText(
             f"{os.path.basename(path)} ({len(wfn.symbols)} atoms, "
-            f"{wfn.all_electrons:g} electrons)"
+            + (f"{wfn.all_electrons:g} electrons)" if orbitals else "cube files)")
             + (" [ECP: core density missing]" if missing else "")
         )
         self.file_label.setToolTip(path)
@@ -675,7 +748,20 @@ class IgmhDialog(QDialog):
             + self._electron_note
         )
         self.status.setText(self._ready_status)
+        if grid is not None:
+            self._show_saved(saved, grid)
         return True
+
+    def _show_saved(self, saved, grid):
+        """Show the *grid* of a result or cube file with the settings saved with it."""
+        self._take_options(saved.options())
+        # The host may still show the wavefunction file; the results belong to it.
+        self.results_for = self._host_file = self.context.get_current_file()
+        if has_orbitals(self.wfn):
+            self._take_grid(grid, f", calculated with v{saved.version}")
+        else:
+            self._electron_note = CUBE_NOTE
+            self._take_grid(grid, " (cube files)")
 
     def _start_history(self, new_document):
         """Make the molecule the first undo state, so that Undo does not empty the host.
@@ -792,6 +878,8 @@ class IgmhDialog(QDialog):
         """Read the file again if it was rewritten; False if it must be checked first."""
         if file_digest(self.path) in (None, self._digest):
             return True
+        if is_result_file(self.path):
+            return self.load_file(self.path)
         try:
             wfn = igmh.validate_wavefunction(read_wfn(self.path))
         except (OSError, WfnError) as exc:
@@ -872,7 +960,7 @@ class IgmhDialog(QDialog):
         self.progress.setValue(round(100 * max(0.0, min(1.0, frac))))
 
     def _populate_table(self):
-        if self.grid is None or self.wfn is None:
+        if self.grid is None or self.wfn is None or self.grid.atom_dg_inter is None:
             self.table.setRowCount(0)
             return
         frag_of = {}
@@ -922,18 +1010,21 @@ class IgmhDialog(QDialog):
                 "Fragments or grid settings changed during calculation; recalculate."
             )
             return
+        self._take_grid(grid)
+        self.context.mark_project_modified()
+
+    def _take_grid(self, grid, tag=""):
         self.grid = grid
         self._populate_table()
         self.scatter_button.setEnabled(True)
-        self.export_button.setEnabled(True)
+        self.export_button.setEnabled(grid.atom_dg_inter is not None)
         self.cube_button.setEnabled(True)
         nx, ny, nz = grid.shape
         self._grid_status = (
-            f"Done: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
+            f"Done{tag}: {nx} × {ny} × {nz} grid ({grid.n_points:,} points, "
             f"{len(grid.fragments)} fragment(s)).{self._electron_note}"
         )
         self.draw()
-        self.context.mark_project_modified()
         if self._scatter is not None and self._scatter.isVisible():
             self._scatter.set_data(self.grid, self.settings, self.path)
 
@@ -952,7 +1043,7 @@ class IgmhDialog(QDialog):
             worker.deleteLater()
         self.progress.setVisible(False)
         self.open_button.setEnabled(True)
-        self.calc_button.setEnabled(self.wfn is not None)
+        self.calc_button.setEnabled(has_orbitals(self.wfn))
         self.frag_edit.setEnabled(True)
         self.auto_frag_button.setEnabled(self.wfn is not None)
         self.spacing_spin.setEnabled(True)
@@ -974,7 +1065,7 @@ class IgmhDialog(QDialog):
             )
             self.progress.setVisible(False)
             self.open_button.setEnabled(True)
-            self.calc_button.setEnabled(self.wfn is not None)
+            self.calc_button.setEnabled(has_orbitals(self.wfn))
             self.frag_edit.setEnabled(True)
             self.auto_frag_button.setEnabled(self.wfn is not None)
             self.spacing_spin.setEnabled(True)
@@ -1112,6 +1203,8 @@ class IgmhDialog(QDialog):
     def state_for_project(self):
         if not self.isVisible() or not self.path or self._other or not self.is_shown():
             return {}
+        if not has_orbitals(self.wfn):  # two cube files do not fit into an entry
+            return {}
         # self.settings only learns the grid when a calculation starts.
         shown = {
             **self.settings,
@@ -1134,6 +1227,14 @@ class IgmhDialog(QDialog):
         if not self.load_file(path, expected=expected, fragments_text=fragments):
             return False
         if isinstance(options, dict):
+            self._take_options(options)
+            if self.grid is not None:
+                self.draw()
+        return True
+
+    def _take_options(self, options):
+        """Use the settings of a project or result file, but not as new defaults."""
+        if options:
             self.settings = settings.sanitize({**self.settings, **options})
             widgets = (
                 self.spacing_spin,
@@ -1167,7 +1268,6 @@ class IgmhDialog(QDialog):
             finally:
                 for widget in widgets:
                     widget.blockSignals(False)
-        return True
 
     def _cleanup(self):
         self._stop_worker()

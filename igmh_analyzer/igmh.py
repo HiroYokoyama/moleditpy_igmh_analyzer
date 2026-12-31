@@ -34,15 +34,19 @@ Reference:
 from __future__ import annotations
 
 import math
-import os
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 
 from . import PLUGIN_VERSION
 from .promolecular import atomic_number, hirshfeld_weights
-from .wavefunction import BOHR_TO_ANGSTROM, WfnError
+from .results import Results
+from .wavefunction import (
+    BOHR_TO_ANGSTROM,
+    WfnError,
+    block_points,
+    evaluate_blocks,
+)
 
 _MIN_RHO = 1e-12
 #: Upper bound on grid points. The grid retains five float64 arrays
@@ -130,7 +134,8 @@ def missing_electrons_note(wfn):
 
 
 _CHUNK = 2048
-_THREADS = min(4, max(1, os.cpu_count() or 1))
+#: Points times pairs of atoms evaluated at once in _pair_weights().
+_PAIR_VALUES = 100_000
 #: Covalent radii in bohr for automatic fragment splitting (Cordero et al.,
 #: Dalton Trans. 2008, 2832-2838 for Z = 1..96; Pyykko & Atsumi,
 #: Chem. Eur. J. 2009, 15, 186-197 for Z = 97..118; converted via / BOHR_TO_ANGSTROM).
@@ -159,14 +164,15 @@ class IgmhGrid:
     """IGMH delta-g fields and atomic contributions on a 3D Cartesian grid."""
 
     origin: np.ndarray  # bohr, shape (3,)
-    spacing: float  # bohr
+    spacing: float | np.ndarray  # bohr; an array if a cube file has three
     fragments: list[list[int]]  # zero-based atom indices per fragment
     rho: np.ndarray  # (nx, ny, nz)
     dg_inter: np.ndarray  # (nx, ny, nz)
     dg_intra: np.ndarray  # (nx, ny, nz)
     dg_total: np.ndarray  # (nx, ny, nz)
     sign_lambda2_rho: np.ndarray  # (nx, ny, nz)
-    atom_dg_inter: np.ndarray  # (n_atoms,) integrated atomic delta-g_inter
+    #: (n_atoms,) integrated atomic delta-g_inter; None if it is from a cube file
+    atom_dg_inter: np.ndarray | None
     version: str = PLUGIN_VERSION
 
     @property
@@ -319,7 +325,30 @@ def parse_fragments(text, n_atoms):
     return groups
 
 
-def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
+def _pair_weights(gi, ni, gj, nj):
+    """Sums of |g_i| + |g_j| - |g_i + g_j| over the atoms j, and over the atoms i.
+
+    *gi* and *gj* are the atomic gradients (point, atom, 3), *ni* and *nj* their norms.
+    """
+    w_i = np.empty(ni.shape)
+    w_j = np.zeros(nj.shape)
+    # Several atoms at once, as many as fit into a moderate amount of memory.
+    step = max(1, _PAIR_VALUES // max(1, nj.size))
+    for start in range(0, ni.shape[1], step):
+        part = slice(start, start + step)
+        square = np.zeros((len(ni), len(ni[0, part]), nj.shape[1]))
+        for axis in range(3):
+            both = gi[:, part, None, axis] + gj[:, None, :, axis]
+            both *= both
+            square += both
+        pair = ni[:, part, None] + nj[:, None, :] - np.sqrt(square)
+        np.maximum(pair, 0.0, out=pair)
+        w_i[:, part] = pair.sum(axis=2)
+        w_j += pair.sum(axis=1)
+    return w_i, w_j
+
+
+def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None, axes=None):
     """Evaluate (rho, dg_inter, dg_intra, dg_total, sign_lambda2_rho, atom_inter_sum).
 
     *fragments* is a list of lists of 0-based atom indices.
@@ -338,6 +367,7 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
     fragment coverage dg_intra = max(dg_total - dg_inter, 0) is only a
     remainder, not a within-fragment delta-g.
     Returns None if *cancelled* returns True during evaluation.
+    *points* that form a small grid are evaluated faster with its *axes* (x, y, z).
     """
     if (
         isinstance(chunk, bool)
@@ -347,6 +377,8 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
         raise ValueError("Chunk size must be a positive integer.")
     pts = np.asarray(points, dtype=float).reshape(-1, 3)
     n = len(pts)
+    if axes is not None:
+        chunk = max(1, n)
     n_atoms = len(wfn.symbols)
     seen = set()
     for group in fragments:
@@ -374,7 +406,10 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
             return None
         end = min(start + chunk, n)
         sub = pts[start:end]
-        rho, grad, hessian, _ = wfn.derivatives(sub)
+        if axes is None:
+            rho, grad, hessian, _ = wfn.derivatives(sub)
+        else:
+            rho, grad, hessian, _ = wfn.block_derivatives(*axes)
         weights, grad_weights = hirshfeld_weights(wfn, sub)
         # IGMH as published (Lu & Chen 2022) and corrected in the erratum
         # (ChemRxiv 2022, doi:10.26434/chemrxiv-2022-g1m34; Multiwfn manual
@@ -457,26 +492,7 @@ def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None):
                         ni = an_nz[np.ix_(act, grp_i)]
                         gj = gh_nz[np.ix_(act, grp_j)]
                         nj = an_nz[np.ix_(act, grp_j)]
-                    w_i = np.zeros((len(act), len(grp_i)), dtype=float)
-                    w_j = np.zeros((len(act), len(grp_j)), dtype=float)
-                    if len(grp_i) <= len(grp_j):
-                        for a_pos in range(len(grp_i)):
-                            g_a = gi[:, a_pos : a_pos + 1, :]
-                            n_a = ni[:, a_pos : a_pos + 1]
-                            dg_pair = np.maximum(
-                                n_a + nj - np.linalg.norm(g_a + gj, axis=2), 0.0
-                            )
-                            w_i[:, a_pos] += dg_pair.sum(axis=1)
-                            w_j += dg_pair
-                    else:
-                        for b_pos in range(len(grp_j)):
-                            g_b = gj[:, b_pos : b_pos + 1, :]
-                            n_b = nj[:, b_pos : b_pos + 1]
-                            dg_pair = np.maximum(
-                                ni + n_b - np.linalg.norm(gi + g_b, axis=2), 0.0
-                            )
-                            w_i += dg_pair
-                            w_j[:, b_pos] += dg_pair.sum(axis=1)
+                    w_i, w_j = _pair_weights(gi, ni, gj, nj)
                     # w_i.sum(axis=1) == w_j.sum(axis=1), so dividing by
                     # 2 * pair_ab_tot splits share_ab 50/50 between fi and fj.
                     pair_ab_tot = w_i.sum(axis=1)
@@ -530,68 +546,33 @@ def compute_grid(
             f"Grid would hold {nx * ny * nz:,} points; increase the spacing "
             f"or reduce the margin (limit {MAX_GRID_POINTS:,})."
         )
-    yy, zz = np.meshgrid(ys, zs, indexing="ij")
-    yz = np.column_stack([yy.ravel(), zz.ravel()])
-    plane_n = len(yz)
+    shape = (nx, ny, nz)
+    fields = [np.empty(shape, dtype=float) for _ in range(5)]
+    atom_parts = {}
 
-    def eval_slab(ix):
-        if cancelled is not None and cancelled():
-            return None
-        pts = np.empty((plane_n, 3), dtype=float)
-        pts[:, 0] = xs[ix]
-        pts[:, 1:] = yz
-        result = evaluate_points(wfn, pts, fragments, cancelled=cancelled)
-        if result is None:
-            return None
-        rho, dgi, dgia, dgt, sl2, asum = result
-        return (
-            ix,
-            rho.reshape(ny, nz),
-            dgi.reshape(ny, nz),
-            dgia.reshape(ny, nz),
-            dgt.reshape(ny, nz),
-            sl2.reshape(ny, nz),
-            asum,
+    def eval_block(block):
+        axes = [axis[part] for axis, part in zip((xs, ys, zs), block)]
+        size = [len(axis) for axis in axes]
+        result = evaluate_points(
+            wfn, block_points(*axes), fragments, cancelled=cancelled, axes=axes
         )
+        if result is None:
+            return False
+        for grid, field in zip(fields, result[:5]):
+            grid[block] = field.reshape(size)
+        atom_parts[tuple(part.start for part in block)] = result[5]
+        return True
 
-    rho_grid = np.empty((nx, ny, nz), dtype=float)
-    dgi_grid = np.empty((nx, ny, nz), dtype=float)
-    dgia_grid = np.empty((nx, ny, nz), dtype=float)
-    dgt_grid = np.empty((nx, ny, nz), dtype=float)
-    sl2_grid = np.empty((nx, ny, nz), dtype=float)
-    atom_total = np.zeros(len(wfn.symbols), dtype=float)
+    def report(fraction):
+        if progress is not None:
+            progress("Evaluating IGMH grid...", fraction)
 
-    if progress is not None:
-        progress("Evaluating IGMH grid...", 0.0)
-
-    done = 0
-    pool = ThreadPoolExecutor(max_workers=_THREADS)
-    completed = False
-    try:
-        futures = [pool.submit(eval_slab, ix) for ix in range(nx)]
-        for fut in futures:
-            if cancelled is not None and cancelled():
-                for pending in futures:
-                    pending.cancel()
-                return None
-            res = fut.result()
-            if res is None:
-                for pending in futures:
-                    pending.cancel()
-                return None
-            ix, r_s, i_s, ia_s, t_s, s_s, asum = res
-            rho_grid[ix] = r_s
-            dgi_grid[ix] = i_s
-            dgia_grid[ix] = ia_s
-            dgt_grid[ix] = t_s
-            sl2_grid[ix] = s_s
-            atom_total += asum
-            done += 1
-            if progress is not None:
-                progress("Evaluating IGMH grid...", done / nx)
-        completed = True
-    finally:
-        pool.shutdown(wait=completed, cancel_futures=not completed)
+    report(0.0)
+    if not evaluate_blocks(shape, eval_block, report, cancelled):
+        return None
+    # In a fixed order, so that the rounding does not depend on the threads.
+    atom_total = np.sum([atom_parts[key] for key in sorted(atom_parts)], axis=0)
+    rho_grid, dgi_grid, dgia_grid, dgt_grid, sl2_grid = fields
 
     dv = float(spacing) ** 3
     origin = np.array([xs[0], ys[0], zs[0]], dtype=float)
@@ -608,16 +589,16 @@ def compute_grid(
     )
 
 
+_FIELDS = ("rho", "dg_inter", "dg_intra", "dg_total", "sign_lambda2_rho")
+
+
 def field_array(grid, quantity="dg_inter"):
-    if quantity == "dg_inter":
-        return grid.dg_inter
-    if quantity == "dg_intra":
-        return grid.dg_intra
-    if quantity == "dg_total":
-        return grid.dg_total
-    if quantity == "sign_lambda2_rho":
-        return grid.sign_lambda2_rho
-    raise ValueError(f"Unknown IGMH quantity: {quantity}")
+    if quantity not in _FIELDS[1:]:
+        raise ValueError(f"Unknown IGMH quantity: {quantity}")
+    values = getattr(grid, quantity)
+    if values is None:
+        raise ValueError(f"The cube files do not hold {quantity}.")
+    return values
 
 
 def write_cube(path, wfn, grid, quantity="dg_inter"):
@@ -625,16 +606,16 @@ def write_cube(path, wfn, grid, quantity="dg_inter"):
     arr = field_array(grid, quantity)
     nx, ny, nz = arr.shape
     ox, oy, oz = (float(v) for v in grid.origin)
-    step = float(grid.spacing)
+    dx, dy, dz = (float(v) for v in np.broadcast_to(grid.spacing, 3))
     n_atoms = len(wfn.symbols)
 
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(f"IGMH Analyzer v{PLUGIN_VERSION} ({quantity})\n")
         handle.write("Outer loop: X, middle loop: Y, inner loop: Z (bohr)\n")
         handle.write(f"{n_atoms:5d}{ox:12.6f}{oy:12.6f}{oz:12.6f}\n")
-        handle.write(f"{nx:5d}{step:12.6f}{0.0:12.6f}{0.0:12.6f}\n")
-        handle.write(f"{ny:5d}{0.0:12.6f}{step:12.6f}{0.0:12.6f}\n")
-        handle.write(f"{nz:5d}{0.0:12.6f}{0.0:12.6f}{step:12.6f}\n")
+        handle.write(f"{nx:5d}{dx:12.6f}{0.0:12.6f}{0.0:12.6f}\n")
+        handle.write(f"{ny:5d}{0.0:12.6f}{dy:12.6f}{0.0:12.6f}\n")
+        handle.write(f"{nz:5d}{0.0:12.6f}{0.0:12.6f}{dz:12.6f}\n")
         for sym, charge, coord in zip(wfn.symbols, wfn.charges, wfn.coords):
             z = atomic_number(sym, charge)
             x, y, zc = (float(c) for c in coord)
@@ -665,7 +646,7 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     arr = field_array(grid, quantity)
     vol = pv.ImageData(
         dimensions=grid.shape,
-        spacing=(grid.spacing * BOHR_TO_ANGSTROM,) * 3,
+        spacing=tuple(np.broadcast_to(grid.spacing, 3) * BOHR_TO_ANGSTROM),
         origin=tuple(grid.origin * BOHR_TO_ANGSTROM),
     )
     vol.point_data["dg"] = arr.ravel(order="F")
@@ -676,3 +657,77 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     if smooth:
         surf = surf.smooth_taubin(n_iter=15, pass_band=0.1)
     return surf
+
+
+def to_results(wfn, grid, data):
+    """The Results that hold *grid* and what JSON knows of the window, *data*."""
+    data = {**data, "fragments": [[int(k) for k in group] for group in grid.fragments]}
+    results = Results({"wfn": wfn}, data=data, version=grid.version)
+    results.set_box(grid.origin, grid.spacing)
+    for name in (*_FIELDS, "atom_dg_inter"):
+        if getattr(grid, name) is not None:
+            results.arrays[name] = getattr(grid, name)
+    return results
+
+
+def from_results(results):
+    """The IgmhGrid of a result file; WfnError if it is damaged."""
+    origin, spacing = results.box()
+    rho = results.array("rho", None, None, None)
+    fields = {
+        name: results.array(name, *rho.shape)
+        for name in _FIELDS[1:]
+        if name in results.arrays
+    }
+    atoms = len(results.wfn.symbols)
+    fragments = results.data.get("fragments")
+    if (
+        "sign_lambda2_rho" not in fields
+        or len(fields) < 2
+        or not isinstance(fragments, list)
+        or not all(
+            isinstance(group, list)
+            and all(type(k) is int and 0 <= k < atoms for k in group)
+            for group in fragments
+        )
+    ):
+        raise WfnError("The result file is damaged.")
+    return IgmhGrid(
+        origin=origin,
+        spacing=spacing,
+        fragments=fragments,
+        rho=rho,
+        **{name: fields.get(name) for name in _FIELDS[1:]},
+        atom_dg_inter=(
+            results.array("atom_dg_inter", atoms)
+            if "atom_dg_inter" in results.arrays
+            else None
+        ),
+        version=results.version,
+    )
+
+
+def cube_quantity(text):
+    """Which delta-g a cube file holds according to its name and comment."""
+    text = text.lower()
+    for word, quantity in (("inter", "dg_inter"), ("intra", "dg_intra")):
+        if word in text:
+            return quantity
+    return "dg_total" if "dg_total" in text else "dg_inter"
+
+
+def cube_results(delta_g, sign_lambda2_rho, quantity):
+    """Results from the cubes of the delta-g *quantity* and of sign(lambda2)*rho."""
+    fields = {"dg_inter": None, "dg_intra": None, "dg_total": None}
+    fields[quantity] = delta_g.values
+    grid = IgmhGrid(
+        origin=delta_g.origin,
+        spacing=delta_g.spacing,
+        fragments=auto_fragments(delta_g.atoms),
+        rho=np.abs(sign_lambda2_rho.values),
+        **fields,
+        sign_lambda2_rho=sign_lambda2_rho.values,
+        atom_dg_inter=None,
+        version=f"{PLUGIN_VERSION}, from cube files",
+    )
+    return to_results(delta_g.atoms, grid, {"settings": {"quantity": quantity}})

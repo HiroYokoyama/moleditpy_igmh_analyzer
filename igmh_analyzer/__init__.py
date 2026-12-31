@@ -5,7 +5,7 @@ import ntpath
 import os
 
 PLUGIN_NAME = "IGMH Analyzer"
-PLUGIN_VERSION = "0.2.2"
+PLUGIN_VERSION = "0.3.0"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Independent Gradient Model based on Hirshfeld partition (IGMH) analysis of "
@@ -68,7 +68,11 @@ def _open_window(context, auto_load=False):
     window.activateWindow()
     if auto_load:
         current = _current_wfn_file(context)
-        if current and not _same_file(current, window.path):
+        if (
+            current
+            and not _same_file(current, window.path)
+            and not _same_file(current, window.results_for)
+        ):
             window.load_file(current, reread=True)
             if window.path == current and hasattr(context, "set_current_file"):
                 context.set_current_file(current)
