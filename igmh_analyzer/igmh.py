@@ -40,6 +40,7 @@ import numpy as np
 
 from . import PLUGIN_VERSION
 from .promolecular import atomic_number, hirshfeld_weights
+from .results import Results
 from .wavefunction import (
     BOHR_TO_ANGSTROM,
     WfnError,
@@ -163,14 +164,15 @@ class IgmhGrid:
     """IGMH delta-g fields and atomic contributions on a 3D Cartesian grid."""
 
     origin: np.ndarray  # bohr, shape (3,)
-    spacing: float  # bohr
+    spacing: float | np.ndarray  # bohr; an array if a cube file has three
     fragments: list[list[int]]  # zero-based atom indices per fragment
     rho: np.ndarray  # (nx, ny, nz)
     dg_inter: np.ndarray  # (nx, ny, nz)
     dg_intra: np.ndarray  # (nx, ny, nz)
     dg_total: np.ndarray  # (nx, ny, nz)
     sign_lambda2_rho: np.ndarray  # (nx, ny, nz)
-    atom_dg_inter: np.ndarray  # (n_atoms,) integrated atomic delta-g_inter
+    #: (n_atoms,) integrated atomic delta-g_inter; None if it is from a cube file
+    atom_dg_inter: np.ndarray | None
     version: str = PLUGIN_VERSION
 
     @property
@@ -346,9 +348,7 @@ def _pair_weights(gi, ni, gj, nj):
     return w_i, w_j
 
 
-def evaluate_points(
-    wfn, points, fragments, chunk=_CHUNK, cancelled=None, axes=None
-):
+def evaluate_points(wfn, points, fragments, chunk=_CHUNK, cancelled=None, axes=None):
     """Evaluate (rho, dg_inter, dg_intra, dg_total, sign_lambda2_rho, atom_inter_sum).
 
     *fragments* is a list of lists of 0-based atom indices.
@@ -589,16 +589,16 @@ def compute_grid(
     )
 
 
+_FIELDS = ("rho", "dg_inter", "dg_intra", "dg_total", "sign_lambda2_rho")
+
+
 def field_array(grid, quantity="dg_inter"):
-    if quantity == "dg_inter":
-        return grid.dg_inter
-    if quantity == "dg_intra":
-        return grid.dg_intra
-    if quantity == "dg_total":
-        return grid.dg_total
-    if quantity == "sign_lambda2_rho":
-        return grid.sign_lambda2_rho
-    raise ValueError(f"Unknown IGMH quantity: {quantity}")
+    if quantity not in _FIELDS[1:]:
+        raise ValueError(f"Unknown IGMH quantity: {quantity}")
+    values = getattr(grid, quantity)
+    if values is None:
+        raise ValueError(f"The cube files do not hold {quantity}.")
+    return values
 
 
 def write_cube(path, wfn, grid, quantity="dg_inter"):
@@ -606,16 +606,16 @@ def write_cube(path, wfn, grid, quantity="dg_inter"):
     arr = field_array(grid, quantity)
     nx, ny, nz = arr.shape
     ox, oy, oz = (float(v) for v in grid.origin)
-    step = float(grid.spacing)
+    dx, dy, dz = (float(v) for v in np.broadcast_to(grid.spacing, 3))
     n_atoms = len(wfn.symbols)
 
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(f"IGMH Analyzer v{PLUGIN_VERSION} ({quantity})\n")
         handle.write("Outer loop: X, middle loop: Y, inner loop: Z (bohr)\n")
         handle.write(f"{n_atoms:5d}{ox:12.6f}{oy:12.6f}{oz:12.6f}\n")
-        handle.write(f"{nx:5d}{step:12.6f}{0.0:12.6f}{0.0:12.6f}\n")
-        handle.write(f"{ny:5d}{0.0:12.6f}{step:12.6f}{0.0:12.6f}\n")
-        handle.write(f"{nz:5d}{0.0:12.6f}{0.0:12.6f}{step:12.6f}\n")
+        handle.write(f"{nx:5d}{dx:12.6f}{0.0:12.6f}{0.0:12.6f}\n")
+        handle.write(f"{ny:5d}{0.0:12.6f}{dy:12.6f}{0.0:12.6f}\n")
+        handle.write(f"{nz:5d}{0.0:12.6f}{0.0:12.6f}{dz:12.6f}\n")
         for sym, charge, coord in zip(wfn.symbols, wfn.charges, wfn.coords):
             z = atomic_number(sym, charge)
             x, y, zc = (float(c) for c in coord)
@@ -646,7 +646,7 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     arr = field_array(grid, quantity)
     vol = pv.ImageData(
         dimensions=grid.shape,
-        spacing=(grid.spacing * BOHR_TO_ANGSTROM,) * 3,
+        spacing=tuple(np.broadcast_to(grid.spacing, 3) * BOHR_TO_ANGSTROM),
         origin=tuple(grid.origin * BOHR_TO_ANGSTROM),
     )
     vol.point_data["dg"] = arr.ravel(order="F")
@@ -657,3 +657,77 @@ def isosurface_mesh(grid, quantity="dg_inter", isovalue=0.005, smooth=True):
     if smooth:
         surf = surf.smooth_taubin(n_iter=15, pass_band=0.1)
     return surf
+
+
+def to_results(wfn, grid, data):
+    """The Results that hold *grid* and what JSON knows of the window, *data*."""
+    data = {**data, "fragments": [[int(k) for k in group] for group in grid.fragments]}
+    results = Results({"wfn": wfn}, data=data, version=grid.version)
+    results.set_box(grid.origin, grid.spacing)
+    for name in (*_FIELDS, "atom_dg_inter"):
+        if getattr(grid, name) is not None:
+            results.arrays[name] = getattr(grid, name)
+    return results
+
+
+def from_results(results):
+    """The IgmhGrid of a result file; WfnError if it is damaged."""
+    origin, spacing = results.box()
+    rho = results.array("rho", None, None, None)
+    fields = {
+        name: results.array(name, *rho.shape)
+        for name in _FIELDS[1:]
+        if name in results.arrays
+    }
+    atoms = len(results.wfn.symbols)
+    fragments = results.data.get("fragments")
+    if (
+        "sign_lambda2_rho" not in fields
+        or len(fields) < 2
+        or not isinstance(fragments, list)
+        or not all(
+            isinstance(group, list)
+            and all(type(k) is int and 0 <= k < atoms for k in group)
+            for group in fragments
+        )
+    ):
+        raise WfnError("The result file is damaged.")
+    return IgmhGrid(
+        origin=origin,
+        spacing=spacing,
+        fragments=fragments,
+        rho=rho,
+        **{name: fields.get(name) for name in _FIELDS[1:]},
+        atom_dg_inter=(
+            results.array("atom_dg_inter", atoms)
+            if "atom_dg_inter" in results.arrays
+            else None
+        ),
+        version=results.version,
+    )
+
+
+def cube_quantity(text):
+    """Which delta-g a cube file holds according to its name and comment."""
+    text = text.lower()
+    for word, quantity in (("inter", "dg_inter"), ("intra", "dg_intra")):
+        if word in text:
+            return quantity
+    return "dg_total" if "dg_total" in text else "dg_inter"
+
+
+def cube_results(delta_g, sign_lambda2_rho, quantity):
+    """Results from the cubes of the delta-g *quantity* and of sign(lambda2)*rho."""
+    fields = {"dg_inter": None, "dg_intra": None, "dg_total": None}
+    fields[quantity] = delta_g.values
+    grid = IgmhGrid(
+        origin=delta_g.origin,
+        spacing=delta_g.spacing,
+        fragments=auto_fragments(delta_g.atoms),
+        rho=np.abs(sign_lambda2_rho.values),
+        **fields,
+        sign_lambda2_rho=sign_lambda2_rho.values,
+        atom_dg_inter=None,
+        version=f"{PLUGIN_VERSION}, from cube files",
+    )
+    return to_results(delta_g.atoms, grid, {"settings": {"quantity": quantity}})
