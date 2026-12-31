@@ -167,7 +167,7 @@ class ScatterWindow(QDialog):
             x,
             y,
             c=x,
-            cmap=self.options["colormap"],
+            cmap=settings.colormap(self.options["colormap"]),
             vmin=self.options["color_min"],
             vmax=self.options["color_max"],
             s=3,
