@@ -110,16 +110,18 @@ def hirshfeld_weights(wfn, points):
     rho_free = np.zeros((n_pts, n_atoms), dtype=float)
     grad_free = np.zeros((n_pts, n_atoms, 3), dtype=float)
 
+    elements = {}
     for i in range(n_atoms):
         z = atomic_number(wfn.symbols[i], wfn.charges[i])
-        if z <= 0:
-            continue
-        diff = pts - wfn.coords[i]  # (N, 3)
-        r = np.linalg.norm(diff, axis=1)  # (N,)
+        if z > 0:
+            elements.setdefault(z, []).append(i)
+    for z, atoms in elements.items():
+        diff = pts[:, None, :] - wfn.coords[atoms]  # (N, atoms of z, 3)
+        r = np.linalg.norm(diff, axis=2)
         inv_r = np.where(r > 1e-12, 1.0 / np.maximum(r, 1e-12), 0.0)
         val, dval_dr = free_atom_density(z, r)
-        rho_free[:, i] = val
-        grad_free[:, i, :] = (dval_dr * inv_r)[:, None] * diff
+        rho_free[:, atoms] = val
+        grad_free[:, atoms, :] = (dval_dr * inv_r)[:, :, None] * diff
 
     total = rho_free.sum(axis=1)  # (N,)
     total_grad = grad_free.sum(axis=1)  # (N, 3)
