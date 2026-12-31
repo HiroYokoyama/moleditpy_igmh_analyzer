@@ -34,9 +34,12 @@ WIREs Comput. Mol. Sci. 8, e1340 (2018).
 Method/basis references: B3LYP, Becke, J. Chem. Phys. 98, 5648
 (1993); Lee, Yang & Parr, Phys. Rev. B 37, 785 (1988);
 cc-pVQZ, Dunning, J. Chem. Phys. 90, 1007-1023 (1989);
-SARC-DKH, Pantazis, Chen, Craciun, Garcia & Neese, J. Chem. Theory Comput. 8, 1033-1045 (2012); ANO-RCC, Roos, Lindh, Malmqvist, Veryazov & Widmark, J. Phys.
-Chem. A 109, 6575-6579 (2005) and J. Phys. Chem. A 112,
-11431-11435 (2008); SFX2C-1e, Liu & Peng, J. Chem. Phys. 131,
+SARC-DKH, Pantazis & Neese, J. Chem. Theory Comput. 5, 2229-2238
+(2009) (lanthanides) and 7, 677-684 (2011) (actinides); ANO-RCC,
+Roos, Veryazov & Widmark, Theor. Chem. Acc. 111, 345-351 (2004)
+(groups 1 and 2), Roos, Lindh, Malmqvist, Veryazov & Widmark,
+J. Phys. Chem. A 108, 2851-2858 (2004) (other main-group elements)
+and 109, 6575-6579 (2005) (transition metals); SFX2C-1e, Liu & Peng, J. Chem. Phys. 131,
 031104 (2009).  Recipe source: Multiwfn manual section 6.3,
 http://sobereva.com/multiwfn/manual/sec-6-3-detail-of-built-in-atomic-densities/
 

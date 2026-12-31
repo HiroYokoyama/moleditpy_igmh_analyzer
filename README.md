@@ -107,9 +107,11 @@ validation reference, never as a source of parameters.
   *J. Chem. Phys.* **153**, 024109 (2020), Apache-2.0) following the
   recipe in Multiwfn manual section 6.3; basis sets cc-pVQZ
   (Dunning, *J. Chem. Phys.* **90**, 1007–1023 (1989)), ANO-RCC
-  (Roos et al., *J. Phys. Chem. A* **109**, 6575–6579 (2005);
-  **112**, 11431–11435 (2008)), and SARC-DKH (Pantazis et al.,
-  *J. Chem. Theory Comput.* **8**, 1033–1045 (2012)). See
+  (groups 1 and 2: Roos et al., *Theor. Chem. Acc.* **111**, 345–351 (2004);
+  other main-group elements: *J. Phys. Chem. A* **108**, 2851–2858 (2004);
+  transition metals: *J. Phys. Chem. A* **109**, 6575–6579 (2005)), and
+  SARC-DKH (Pantazis and Neese; lanthanides: *J. Chem. Theory Comput.* **5**,
+  2229–2238 (2009); actinides: *J. Chem. Theory Comput.* **7**, 677–684 (2011)). See
   `scripts/generate_free_atom_densities.py`.
 
 ## License
