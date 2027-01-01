@@ -50,6 +50,18 @@ from .workers import retire
 _LOG = logging.getLogger(__name__)
 _RESULTS = "IGMH Analyzer"
 _OVERLAY = "igmh_surface"
+#: PyVista shares one bar between equal titles: the IGMH and NCI Analyzers differ in the
+#: space at the end. The line break keeps the title above the numbers.
+_BAR_TITLE = "sign_lambda2_rho\n"
+#: At the bottom right of the 3D view, alike in all analyzers.
+COLOR_BAR = {
+    "title": _BAR_TITLE,
+    "vertical": False,
+    "width": 0.45,
+    "height": 0.08,
+    "position_x": 0.5,
+    "position_y": 0.03,
+}
 _SURFACE_KEYS = frozenset(
     {
         "quantity",
@@ -76,6 +88,15 @@ _PROJECT_KEYS = (
     "smooth",
 )
 _SAME_ATOM = 0.01  # Angstrom
+
+
+def _remove_overlay(plotter):
+    """Remove the surface and its color bar, which PyVista leaves where it was placed."""
+    plotter.remove_actor(_OVERLAY, render=False)
+    try:
+        plotter.remove_scalar_bar(_BAR_TITLE, render=False)
+    except (AttributeError, KeyError, IndexError, StopIteration):
+        _LOG.debug("No color bar to remove")
 
 
 def discard(window):
@@ -373,7 +394,17 @@ class IgmhDialog(QDialog):
         self.show_check.toggled.connect(
             lambda on: self.change_settings({"show_surface": on})
         )
-        surf_form.addRow(self.show_check)
+        self.bar_check = QCheckBox("Show color bar")
+        self.bar_check.setChecked(True)
+        self.bar_check.setToolTip(
+            "Not saved: on again when the window is opened again."
+        )
+        self.bar_check.toggled.connect(lambda _on: self.draw())
+        show_row = QHBoxLayout()
+        show_row.addWidget(self.show_check)
+        show_row.addWidget(self.bar_check)
+        show_row.addStretch(1)
+        surf_form.addRow(show_row)
 
         self.iso_spin = QDoubleSpinBox()
         self.iso_spin.setRange(0.0005, 0.50)
@@ -1081,7 +1112,7 @@ class IgmhDialog(QDialog):
         plotter = self.context.plotter
         if plotter is not None:
             try:
-                plotter.remove_actor(_OVERLAY, render=False)
+                _remove_overlay(plotter)
                 plotter.render()
             except RuntimeError:
                 pass
@@ -1093,7 +1124,7 @@ class IgmhDialog(QDialog):
         if plotter is None:
             self.status.setText(text)
             return
-        plotter.remove_actor(_OVERLAY, render=False)
+        _remove_overlay(plotter)
         self._actor = None
         if not hidden and self.grid is not None and self.settings["show_surface"]:
             try:
@@ -1128,7 +1159,8 @@ class IgmhDialog(QDialog):
             cmap=settings.colormap(self.settings["colormap"]),
             clim=[self.settings["color_min"], self.settings["color_max"]],
             opacity=self.settings["opacity"],
-            show_scalar_bar=True,
+            show_scalar_bar=self.bar_check.isChecked(),
+            scalar_bar_args=COLOR_BAR,
             reset_camera=False,
             render=False,
         )
